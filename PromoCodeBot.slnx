@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/PromoCodeBot/PromoCodeBot.csproj" />
+  <Project Path="tests/PromoCodeBot.Tests/PromoCodeBot.Tests.csproj" />
+</Solution>

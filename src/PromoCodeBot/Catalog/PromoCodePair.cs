@@ -1,0 +1,19 @@
+namespace PromoCodeBot.Catalog;
+
+public sealed record PromoCodePair(
+    string Id,
+    string GameName,
+    string SourceName,
+    Uri SourceUrl,
+    string RedemptionUrlTemplate)
+{
+    public static PromoCodePair ZenlessZoneZeroGame8 { get; } = new(
+        Id: "zzz-game8",
+        GameName: "Zenless Zone Zero",
+        SourceName: "Game8",
+        SourceUrl: new Uri("https://game8.co/games/Zenless-Zone-Zero/archives/435683"),
+        RedemptionUrlTemplate: "https://zenless.hoyoverse.com/redemption?code={code}");
+
+    public Uri GetRedemptionUrl(string code) =>
+        new(RedemptionUrlTemplate.Replace("{code}", Uri.EscapeDataString(code), StringComparison.Ordinal));
+}

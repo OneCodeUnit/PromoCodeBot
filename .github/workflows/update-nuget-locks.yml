@@ -1,0 +1,39 @@
+name: Update NuGet lock files
+
+on:
+  schedule:
+    - cron: '21 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: update-nuget-locks
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    if: github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - run: dotnet restore --force-evaluate
+      - run: dotnet restore --locked-mode
+      - run: dotnet build -c Release --no-restore
+      - run: dotnet test -c Release --no-build
+      - name: Create or update dependency pull request
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: codex/nuget-lock-updates
+          delete-branch: true
+          add-paths: '**/packages.lock.json'
+          commit-message: Update NuGet lock files
+          title: Update NuGet lock files
+          body: Refreshes the versions allowed by Directory.Packages.props. Release build and tests passed.
