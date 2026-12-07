@@ -14,10 +14,12 @@
 Решение использует .NET 11. Worker Service и библиотечный код находятся в `src/PromoCodeBot`, тесты в `tests/PromoCodeBot.Tests`. Получение HTML и чистый парсер Game8 относятся к модулю `Game8`. Сравнение снимков, команды Telegram и обработчик рассылки оформляются отдельно внутри того же Worker Service. Для контейнеризации предусмотрены образы `mcr.microsoft.com/dotnet/sdk:11.0` и `mcr.microsoft.com/dotnet/runtime:11.0`.
 
 ```sh
-dotnet restore --locked-mode
+dotnet restore
 dotnet build -c Release --no-restore
 dotnet test -c Release --no-build
 ```
 
-GitHub Actions еженедельно пересчитывает lock-файлы в пределах диапазонов из `Directory.Packages.props`, выполняет Release-сборку и тесты и открывает PR при изменениях. Для создания PR с помощью `GITHUB_TOKEN` в настройках репозитория разрешите GitHub Actions создавать pull request.
+NuGet выбирает свежие стабильные версии в пределах веток `M.*` из `Directory.Packages.props`. Для принудительного пересчёта версий в уже собранном локальном проекте используйте `dotnet restore --force-evaluate`.
+
+Dependabot ежемесячно проверяет обновления NuGet, GitHub Actions и Docker. Проверка образов начнётся после добавления Dockerfile. CI собирает проект и запускает тесты для PR с обновлениями.
 
