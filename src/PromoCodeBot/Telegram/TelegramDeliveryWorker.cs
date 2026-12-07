@@ -81,7 +81,7 @@ internal sealed class TelegramDeliveryWorker(
             return now;
         }
 
-        if (!pairs.ContainsKey(part.Subscription.PairId))
+        if (!pairs.TryGetValue(part.Subscription.PairId, out var pair))
         {
             store.CancelDeliveryPlan(part, now);
             return now;
@@ -95,7 +95,7 @@ internal sealed class TelegramDeliveryWorker(
 
         try
         {
-            await messages.SendTextAsync(part.Subscription.ChatId, part.Html, token);
+            await messages.SendTextAsync(part.Subscription.ChatId, TelegramCards.FilterSavedLinks(pair, part.Html), token);
             var sentAt = RecordAttempt();
             store.CompleteDeliveryPart(part, sentAt + ChatInterval);
         }

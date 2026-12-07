@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Storage;
 
@@ -159,7 +160,7 @@ internal static class TelegramCards
         result.AddRange(code.Rewards.Select(reward => new Part[]
         {
             new($"{RewardEmoji.GetValueOrDefault(reward.Name, "🎁")} "),
-            new(reward.DisplayText, Link: IsHttps(reward.Url) ? reward.Url : null)
+            new(reward.DisplayText, Link: IsRewardUrl(pair, reward.Url) ? reward.Url : null)
         }));
         if (!string.IsNullOrWhiteSpace(code.Note))
         {
@@ -169,7 +170,28 @@ internal static class TelegramCards
         return result;
     }
 
-    private static bool IsHttps(Uri? uri) => uri is { IsAbsoluteUri: true, Scheme: "https", UserInfo.Length: 0 };
+    private static bool IsRewardUrl(PromoCodePair pair, Uri? uri) =>
+        uri is { IsAbsoluteUri: true, Scheme: "https", UserInfo.Length: 0, IsDefaultPort: true } &&
+        uri.IdnHost.Equals(pair.SourceUrl.IdnHost, StringComparison.OrdinalIgnoreCase);
+
+    // Saved plans can contain anchors rendered before reward hosts were restricted.
+    private static readonly Regex SavedAnchor = new(
+        """<a href="([^"]*)">([^<]*)</a>""", RegexOptions.NonBacktracking);
+
+    public static string FilterSavedLinks(PromoCodePair pair, string html) =>
+        SavedAnchor.Replace(html, match =>
+        {
+            var href = WebUtility.HtmlDecode(match.Groups[1].Value);
+            var label = match.Groups[2].Value;
+            if (Uri.TryCreate(href, UriKind.Absolute, out var url) && IsRewardUrl(pair, url))
+            {
+                return match.Value;
+            }
+
+            var code = WebUtility.HtmlDecode(label);
+            return code.Length > 0 && code.All(char.IsAsciiLetterOrDigit) &&
+                pair.GetRedemptionUrl(code).AbsoluteUri == href ? match.Value : label;
+        });
 
     private static IEnumerable<Rendered> RenderLine(Part[] line, int limit)
     {

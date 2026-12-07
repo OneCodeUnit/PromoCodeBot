@@ -204,6 +204,33 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Empty(store.GetDueImmediateDeliveries(10));
     }
 
+    [Theory]
+    [InlineData("https://elsewhere.example/reward")]
+    [InlineData("https://game8.co.example/reward")]
+    [InlineData("https://game8.co:8443/reward")]
+    [InlineData("https://name@game8.co/reward")]
+    public async Task CatalogAndPersistedDeliveriesKeepUntrustedRewardsAsPlainText(string href)
+    {
+        var reward = new PromoCodeReward("Energy & Power", 2, new Uri(href), null);
+        var code = Code("ALPHA") with { Rewards = [reward] };
+        Apply(code);
+        var card = Assert.Single(TelegramCards.Render("Codes", Pair, SubscriptionFormat.Link, [code]));
+        Assert.DoesNotContain(href, card);
+        Assert.Contains("Energy &amp; Power", card);
+
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+        var job = Assert.Single(store.GetDueImmediateDeliveries(10));
+        var legacyHtml = $"<a href=\"{Pair.GetRedemptionUrl(code.Code)}\">ALPHA</a> <a href=\"{href}\">Energy &amp; Power ×2</a>";
+        store.PlanDelivery([job], (_, items) => new DeliveryDraft("Welcome",
+            [[new DeliveryFragment(items[0].Identity, legacyHtml, legacyHtml)]]));
+        using var worker = CreateDeliveryWorker(ReopenStore());
+        await worker.RunOneAsync(TestContext.Current.CancellationToken);
+
+        var message = XElement.Parse($"<root>{Text(api.Last("sendMessage"))}</root>");
+        Assert.Contains("Energy & Power ×2", message.Value);
+        Assert.Equal(Pair.GetRedemptionUrl(code.Code).AbsoluteUri, Assert.Single(message.Elements("a")).Attribute("href")?.Value);
+    }
+
     [Fact]
     public async Task RepeatedCatalogButtonDoesNotSendTheRemainingCardsAgain()
     {
