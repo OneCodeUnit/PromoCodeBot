@@ -102,6 +102,28 @@ public sealed partial class PromoCodeStore
         return removed;
     }
 
+    internal void DeleteChatData(long chatId)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        var subscriptions = ReadSubscriptions(transaction, chatId);
+        using var command = transaction.Command(
+            """
+            DELETE FROM subscriptions WHERE chat_id = $chat;
+            DELETE FROM notification_hours WHERE chat_id = $chat;
+            DELETE FROM delivery_chat_state WHERE chat_id = $chat;
+            """, ("$chat", chatId));
+        command.ExecuteNonQuery();
+
+        foreach (var subscription in subscriptions)
+        {
+            PruneBatches(transaction, subscription.PairId, SqliteDatabase.CodesTable(transaction, subscription.PairId));
+        }
+
+        transaction.Commit();
+        SignalDeliveryChange();
+    }
+
     public IReadOnlyList<PendingDelivery> GetDueImmediateDeliveries(int limit)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);

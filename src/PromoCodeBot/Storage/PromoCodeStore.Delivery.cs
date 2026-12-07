@@ -185,7 +185,7 @@ public sealed partial class PromoCodeStore
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
-        ApplyChatCooldown(transaction, part.Subscription.ChatId, nextChatSend);
+        ApplyChatCooldown(transaction, part.Subscription, nextChatSend);
         if (part.Index + 1 == part.Count)
         {
             FinishDeliveryPlan(transaction, part, "delivered");
@@ -205,7 +205,7 @@ public sealed partial class PromoCodeStore
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
-        ApplyChatCooldown(transaction, part.Subscription.ChatId, nextChatSend);
+        ApplyChatCooldown(transaction, part.Subscription, nextChatSend);
         if (global)
         {
             using var pause = transaction.Command(
@@ -227,7 +227,7 @@ public sealed partial class PromoCodeStore
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
-        ApplyChatCooldown(transaction, part.Subscription.ChatId, nextChatSend);
+        ApplyChatCooldown(transaction, part.Subscription, nextChatSend);
         FinishDeliveryPlan(transaction, part, "cancelled");
         transaction.Commit();
     }
@@ -246,20 +246,30 @@ public sealed partial class PromoCodeStore
         transaction.Commit();
     }
 
-    internal void BlockDeliveries(long chatId)
+    internal bool BlockDeliveries(Subscription subscription)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
+        using var block = transaction.Command(
+            """
+            INSERT INTO delivery_chat_state (chat_id, blocked, next_send_utc)
+            SELECT chat_id, 1, 0 FROM subscriptions WHERE id = $subscription
+            ON CONFLICT (chat_id) DO UPDATE SET blocked = 1;
+            """, ("$subscription", subscription.Id));
+        if (block.ExecuteNonQuery() == 0)
+        {
+            return false;
+        }
+
         using var command = transaction.Command(
             """
-            INSERT INTO delivery_chat_state (chat_id, blocked, next_send_utc) VALUES ($chat, 1, 0)
-            ON CONFLICT (chat_id) DO UPDATE SET blocked = 1;
             UPDATE delivery_queue SET state = 'cancelled'
             WHERE state = 'pending' AND subscription_id IN (SELECT id FROM subscriptions WHERE chat_id = $chat);
             DELETE FROM delivery_plans WHERE subscription_id IN (SELECT id FROM subscriptions WHERE chat_id = $chat);
-            """, ("$chat", chatId));
+            """, ("$chat", subscription.ChatId));
         command.ExecuteNonQuery();
         transaction.Commit();
+        return true;
     }
 
     internal void UnblockDeliveries(long chatId)
@@ -296,7 +306,7 @@ public sealed partial class PromoCodeStore
         return command.ExecuteScalar() is 1L;
     }
 
-    private static void ApplyChatCooldown(SqliteTransaction transaction, long chatId, DateTimeOffset? nextSend)
+    private static void ApplyChatCooldown(SqliteTransaction transaction, Subscription subscription, DateTimeOffset? nextSend)
     {
         if (nextSend is not { } next)
         {
@@ -305,9 +315,10 @@ public sealed partial class PromoCodeStore
 
         using var command = transaction.Command(
             """
-            INSERT INTO delivery_chat_state (chat_id, next_send_utc) VALUES ($chat, $next)
+            INSERT INTO delivery_chat_state (chat_id, next_send_utc)
+            SELECT chat_id, $next FROM subscriptions WHERE id = $subscription
             ON CONFLICT (chat_id) DO UPDATE SET next_send_utc = MAX(delivery_chat_state.next_send_utc, excluded.next_send_utc);
-            """, ("$chat", chatId), ("$next", next.UtcTicks));
+            """, ("$subscription", subscription.Id), ("$next", next.UtcTicks));
         command.ExecuteNonQuery();
     }
 }

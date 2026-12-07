@@ -17,6 +17,7 @@ internal sealed class TelegramUpdateHandler(
     TimeZoneInfo timeZone,
     ILogger<TelegramUpdateHandler>? logger = null)
 {
+    private const string ConfirmDataDeletion = "confirm-delete-data";
     private readonly Dictionary<string, PromoCodePair> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
 
     public async Task HandleAsync(Update update, string? botUsername, CancellationToken cancellationToken)
@@ -36,9 +37,17 @@ internal sealed class TelegramUpdateHandler(
             {
                 "start" or "menu" or "subscribe" or "subscribe-list" or "subscriptions" or "unsubscribe" or
                 "codes" or "new" or "notifications" or "hour" or "game" or "pair" or "signup" or "signup-list" or
-                "confirm" or "format" or "set" or "delete" or "delete-list" or "confirm-delete" => fields[0],
+                "confirm" or "format" or "set" or "delete" or "delete-list" or "confirm-delete" or
+                "delete-data" or ConfirmDataDeletion => fields[0],
                 _ => "unknown"
             };
+            if (fields is [ConfirmDataDeletion] &&
+                origin.ReplyMarkup?.InlineKeyboard.Any(row => row.Any(button => button.CallbackData == ConfirmDataDeletion)) != true)
+            {
+                await bot.AnswerCallbackQuery(callback.Id, "Эта кнопка больше недоступна.", cancellationToken: cancellationToken);
+                return;
+            }
+
             logger?.LogInformation("Telegram menu action {Action} in chat {ChatId}.", action, origin.Chat.Id);
             await bot.AnswerCallbackQuery(callback.Id, cancellationToken: cancellationToken);
             await HandleActionAsync(new ChatTarget(origin.Chat.Id, origin.MessageId, cancellationToken), fields);
@@ -81,6 +90,8 @@ internal sealed class TelegramUpdateHandler(
             ShowUnsubscribeConfirmationAsync(target, pair, enrollment, fields[0] == "delete-list" ? "unsubscribe" : "subscriptions"),
         ["confirm-delete", var id, var subscriptionId] when pairs.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
             UnsubscribeAsync(target, pair, enrollment),
+        ["delete-data"] => ShowDataDeletionConfirmationAsync(target),
+        [ConfirmDataDeletion] => DeleteChatDataAsync(target),
         _ => ShowStaleButtonAsync(target)
     };
 
@@ -140,15 +151,11 @@ internal sealed class TelegramUpdateHandler(
     private Task ShowSubscriptionsAsync(ChatTarget target, bool removeOnly)
     {
         var subscriptions = store.GetSubscriptions(target.Id).Where(subscription => pairs.ContainsKey(subscription.PairId)).ToArray();
+        var rows = new List<InlineKeyboardButton[]>();
         if (subscriptions.Length == 0)
         {
-            return messages.MenuAsync(target, "Активных подписок пока нет.",
-                WithBack("menu", [Button("Подписаться", removeOnly ? "subscribe" : "subscribe-list")]));
+            rows.Add([Button("Подписаться", removeOnly ? "subscribe" : "subscribe-list")]);
         }
-
-        var header = removeOnly ? "Выберите подписку для отмены." : "<b>Мои подписки</b>";
-        var lines = subscriptions.Select(subscription => $"{PairName(pairs[subscription.PairId])} — {FormatLabel(subscription.Format)}");
-        var rows = new List<InlineKeyboardButton[]>();
         foreach (var subscription in subscriptions)
         {
             var pair = pairs[subscription.PairId];
@@ -158,12 +165,30 @@ internal sealed class TelegramUpdateHandler(
                 : [Button($"Формат · {pair.GameName} × {pair.SourceName}", $"format:{id}"), Button("Отписаться", $"delete:{id}")]);
         }
 
-        if (!removeOnly)
+        if (removeOnly)
+        {
+            rows.Add([Button("Удалить данные из базы бота", "delete-data")]);
+        }
+        else if (subscriptions.Length > 0)
         {
             rows.Add([Button("Время уведомлений", "notifications:subscriptions"), Button("Добавить подписку", "subscribe-list")]);
         }
 
-        return messages.MenuAsync(target, $"{header}\n{string.Join("\n", lines)}", WithBack("menu", rows.ToArray()));
+        var header = subscriptions.Length == 0 ? "Активных подписок пока нет." :
+            removeOnly ? "Выберите подписку для отмены." : "<b>Мои подписки</b>";
+        var lines = subscriptions.Select(subscription => $"{PairName(pairs[subscription.PairId])} — {FormatLabel(subscription.Format)}");
+        return messages.MenuAsync(target, string.Join("\n", lines.Prepend(header)), WithBack("menu", rows.ToArray()));
+    }
+
+    private Task ShowDataDeletionConfirmationAsync(ChatTarget target) =>
+        messages.MenuAsync(target,
+            "Удалить данные этого чата из базы бота? Подписки и настройки будут удалены, а рассылка остановится. Записи в логах сохранятся.",
+            Keyboard([Button("Удалить данные", ConfirmDataDeletion), Button("Отмена", "unsubscribe")]));
+
+    private Task DeleteChatDataAsync(ChatTarget target)
+    {
+        store.DeleteChatData(target.Id);
+        return messages.MenuAsync(target, "Ваши данные удалены из базы бота.", WithBack("menu"));
     }
 
     private Task ShowFormatChangeAsync(ChatTarget target, PromoCodePair pair, long enrollment) =>

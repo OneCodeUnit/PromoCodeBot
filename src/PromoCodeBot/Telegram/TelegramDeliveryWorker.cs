@@ -104,9 +104,9 @@ internal sealed class TelegramDeliveryWorker(
         catch (ApiRequestException exception) when (exception.ErrorCode == 403)
         {
             RecordAttempt();
-            store.BlockDeliveries(part.Subscription.ChatId);
-            logger.LogWarning("Telegram refused promo code notification {PlanId} for {PairId} to chat {ChatId} (403). Pending notifications cancelled.",
-                part.PlanId, pair.Id, part.Subscription.ChatId);
+            var blocked = store.BlockDeliveries(part.Subscription);
+            logger.LogWarning("Telegram refused promo code notification {PlanId} for {PairId} to chat {ChatId} (403). Deliveries blocked: {Blocked}.",
+                part.PlanId, pair.Id, part.Subscription.ChatId, blocked);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode is 429 or 401)
         {

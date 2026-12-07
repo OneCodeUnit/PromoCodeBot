@@ -17,6 +17,7 @@ using Serilog.Events;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
 
 namespace PromoCodeBot.Tests;
 
@@ -207,6 +208,61 @@ public sealed class TelegramInterfaceTests : IDisposable
         var replacement = store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link).Subscription;
         await Callback($"confirm-delete:{Pair.Id}:{subscription.Id}");
         Assert.Equal(replacement, Assert.Single(store.GetSubscriptions(Owner)));
+    }
+
+    [Fact]
+    public async Task UnsubscribeCanEraseChatDataWithoutRestoringItAfterAnInFlightDelivery()
+    {
+        Apply(Code("ALPHA"));
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+        var otherSubscription = store.Subscribe(Other, Pair.Id, SubscriptionFormat.Text).Subscription;
+        store.SetNotificationHour(Owner, 18);
+        store.SetNotificationHour(Other, 20);
+        var job = store.GetDueImmediateDeliveries(10).Single(delivery => delivery.Subscription.ChatId == Owner);
+        store.PlanDelivery([job], (kind, items) => TelegramCards.Plan(Pair, kind, items));
+        var part = Assert.IsType<DeliveryPart>(store.GetDeliveryPart(store.GetNextDeliveryPlan()!.Id));
+        store.RetryDeliveryPart(part, clock.Now, clock.Now);
+
+        await Command("/unsubscribe");
+        var delete = ButtonData(api.Last("sendMessage"), "Удалить данные из базы бота");
+        await Callback(delete);
+        var confirmation = api.Last("editMessageText");
+        var confirm = ButtonData(confirmation, "Удалить данные");
+        var markup = new InlineKeyboardMarkup([[InlineKeyboardButton.WithCallbackData("Удалить данные", confirm)]]);
+        await Callback(ButtonData(confirmation, "Отмена"));
+        await Callback(confirm);
+        await Callback(confirm, sender: Other, markup: markup);
+        Assert.Single(store.GetSubscriptions(Owner));
+
+        await Callback(delete);
+        await Callback(confirm, markup: markup);
+        Assert.Contains("Ваши данные удалены", Text(api.Last("editMessageText")));
+        store.CompleteDeliveryPart(part, clock.Now.AddSeconds(1));
+        Assert.False(store.BlockDeliveries(part.Subscription));
+
+        var reopened = ReopenStore();
+        Assert.Empty(reopened.GetSubscriptions(Owner));
+        Assert.Null(reopened.GetNotificationHour(Owner));
+        Assert.Null(reopened.GetNextDeliveryPlan());
+        Assert.Equal(otherSubscription, Assert.Single(reopened.GetSubscriptions(Other)));
+        Assert.Equal(20, reopened.GetNotificationHour(Other));
+        Assert.Equal(Other, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Subscription.ChatId);
+
+        using var connection = new SqliteDatabase(path).Open();
+        using var state = connection.CreateCommand();
+        state.CommandText = "SELECT COUNT(*) FROM delivery_chat_state WHERE chat_id = $chat;";
+        state.Parameters.AddWithValue("$chat", Owner);
+        Assert.Equal(0L, state.ExecuteScalar());
+    }
+
+    [Fact]
+    public async Task UnsubscribeOffersDataDeletionEvenWithoutActiveSubscriptions()
+    {
+        store.SetNotificationHour(Owner, 18);
+        await Command("/unsubscribe");
+        Assert.Contains("Активных подписок пока нет", Text(api.Last("sendMessage")));
+        await Callback(ButtonData(api.Last("sendMessage"), "Удалить данные из базы бота"));
+        Assert.Contains("Записи в логах сохранятся", Text(api.Last("editMessageText")));
     }
 
     [Fact]
@@ -623,7 +679,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             new TelegramMessages(bot), [Pair], clock, NullLogger<TelegramDeliveryWorker>.Instance);
     }
 
-    private Task Callback(string data, long chat = Owner, long? sender = null) => updates.HandleAsync(
+    private Task Callback(string data, long chat = Owner, long? sender = null, InlineKeyboardMarkup? markup = null) => updates.HandleAsync(
         new Update
         {
             CallbackQuery = new CallbackQuery
@@ -631,7 +687,7 @@ public sealed class TelegramInterfaceTests : IDisposable
                 Id = "callback",
                 Data = data,
                 From = new User { Id = sender ?? chat, FirstName = "Test" },
-                Message = new Message { Id = 2, Chat = new Chat { Id = chat, Type = ChatType.Private } }
+                Message = new Message { Id = 2, Chat = new Chat { Id = chat, Type = ChatType.Private }, ReplyMarkup = markup }
             }
         }, "PromoTestBot", TestContext.Current.CancellationToken);
 

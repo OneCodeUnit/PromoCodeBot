@@ -19,7 +19,7 @@ if (config["Logging:FilePath"] is { } logPath && !string.IsNullOrWhiteSpace(logP
     builder.Logging.AddSerilog(new LoggerConfiguration()
         .MinimumLevel.Verbose()
         .WriteTo.File(logPath, rollingInterval: RollingInterval.Day, fileSizeLimitBytes: 10 * 1024 * 1024,
-            rollOnFileSizeLimit: true, retainedFileCountLimit: 14,
+            rollOnFileSizeLimit: true, retainedFileCountLimit: 14, retainedFileTimeLimit: TimeSpan.FromDays(14),
             outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext} {Message:lj}{NewLine}{Exception}")
         .CreateLogger(), dispose: true);
 }

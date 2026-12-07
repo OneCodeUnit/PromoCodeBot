@@ -17,7 +17,7 @@ internal sealed class TelegramWorker(
         new("start", "Показать главное меню"),
         new("subscribe", "Подписаться на промокоды"),
         new("subscriptions", "Мои подписки"),
-        new("unsubscribe", "Отменить подписку"),
+        new("unsubscribe", "Отписаться или удалить свои данные"),
         new("codes", "Посмотреть все коды"),
         new("new", "Посмотреть новые коды"),
         new("notifications", "Выбрать час уведомлений")
