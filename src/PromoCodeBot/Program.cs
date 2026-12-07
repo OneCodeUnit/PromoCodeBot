@@ -21,7 +21,11 @@ builder.Services.AddSingleton(PromoCodePair.ZenlessZoneZeroGame8);
 builder.Services.AddSingleton(new SqliteDatabase(builder.Configuration["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath));
 builder.Services.AddSingleton<PromoCodeStore>();
 builder.Services.AddSingleton<HourlyNotificationQueue>();
-builder.Services.AddHttpClient<Game8PageClient>(client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddHttpClient<Game8PageClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("PromoCodeBot/1.0");
+});
 builder.Services.AddSingleton<Game8PageParser>();
 builder.Services.AddSingleton<ScheduledGame8Check>();
 builder.Services.AddHostedService<Worker>();
