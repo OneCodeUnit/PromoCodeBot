@@ -34,10 +34,12 @@ if ((config["Telegram:Token"] ?? config["TELEGRAM_BOT_TOKEN"]) is { } token && !
 {
     builder.Services.AddHttpClient("Telegram", client => client.Timeout = TimeSpan.FromSeconds(110)).RemoveAllLoggers();
     builder.Services.AddSingleton<ITelegramBotClient>(services => new TelegramBotClient(
-        token.Trim(), services.GetRequiredService<IHttpClientFactory>().CreateClient("Telegram")));
+        new TelegramBotClientOptions(token.Trim()) { RetryCount = 0 },
+        services.GetRequiredService<IHttpClientFactory>().CreateClient("Telegram")));
     builder.Services.AddSingleton<TelegramMessages>();
     builder.Services.AddSingleton<TelegramUpdateHandler>();
     builder.Services.AddHostedService<TelegramWorker>();
+    builder.Services.AddHostedService<TelegramDeliveryWorker>();
 }
 
 using var host = builder.Build();

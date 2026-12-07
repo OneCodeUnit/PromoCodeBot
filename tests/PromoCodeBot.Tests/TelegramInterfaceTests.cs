@@ -7,6 +7,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Game8;
+using PromoCodeBot.Scheduling;
 using PromoCodeBot.Storage;
 using PromoCodeBot.Telegram;
 using Telegram.Bot;
@@ -36,7 +37,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         database.Initialize(Moscow, Pair);
         store = new PromoCodeStore(database, clock, Moscow);
         http = new HttpClient(api);
-        bot = new TelegramBotClient("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi", http);
+        bot = new TelegramBotClient(new TelegramBotClientOptions("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi") { RetryCount = 0 }, http);
         updates = new TelegramUpdateHandler(bot, new TelegramMessages(bot), store, [Pair], Moscow);
     }
 
@@ -58,6 +59,8 @@ public sealed class TelegramInterfaceTests : IDisposable
         await Callback($"confirm:{Pair.Id}:link");
         var subscription = Assert.Single(store.GetSubscriptions(Owner));
         Assert.Equal(SubscriptionFormat.Link, subscription.Format);
+        using var delivery = CreateDeliveryWorker();
+        await delivery.RunOneAsync(TestContext.Current.CancellationToken);
         var welcome = Text(api.Last("sendMessage"));
         Assert.Contains("code=ALPHA", welcome);
         Assert.Contains("code=BETA", welcome);
@@ -187,6 +190,8 @@ public sealed class TelegramInterfaceTests : IDisposable
         var rewardCode = new Game8PageParser().Parse(html, Pair.SourceUrl).Codes[0];
         Apply(rewardCode);
         await Callback($"confirm:{Pair.Id}:text");
+        using var delivery = CreateDeliveryWorker();
+        await delivery.RunOneAsync(TestContext.Current.CancellationToken);
 
         var welcome = api.Last("sendMessage");
         var text = WebUtility.HtmlDecode(Text(welcome));
@@ -212,6 +217,211 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal(2, api.Count("answerCallbackQuery"));
         Assert.True(sent > 0);
         Assert.Equal(sent, api.Count("sendMessage"));
+    }
+
+    [Fact]
+    public async Task HourlyDeliveryCombinesDueBatchesForOneSubscription()
+    {
+        store.SetNotificationHour(Owner, 14);
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+        Apply(Code("ALPHA"));
+        clock.Now = clock.Now.AddDays(1);
+        Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1,
+            new PromoCodeSnapshot([Code("ALPHA"), Code("BETA")], null)));
+        using var delivery = CreateDeliveryWorker();
+        var token = TestContext.Current.CancellationToken;
+        await delivery.RunOneAsync(token);
+        Assert.Equal(0, api.Count("sendMessage"));
+
+        clock.Now = clock.Now.AddHours(2);
+        var group = Assert.Single(store.GetDueHourlyDeliveries(clock.Now));
+        Assert.Equal(2, group.Deliveries.Count);
+        await delivery.PlanHourlyGroupAsync(group, token);
+        Assert.Empty(store.GetDueHourlyDeliveries(clock.Now));
+        await delivery.RunOneAsync(token);
+
+        var html = Text(api.Last("sendMessage"));
+        Assert.Contains("code=ALPHA", html);
+        Assert.Contains("code=BETA", html);
+        Assert.Equal(1, api.Count("sendMessage"));
+        Assert.Null(store.GetNextDeliveryPlan());
+    }
+
+    [Fact]
+    public async Task RateLimitPersistsRetryAfterAndPreventsEarlyAttempts()
+    {
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        Apply(Code("ALPHA"));
+        api.OverrideSend = _ => FakeApi.Reply(HttpStatusCode.TooManyRequests, """
+            {"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":2}}
+            """);
+        using var delivery = CreateDeliveryWorker();
+        var token = TestContext.Current.CancellationToken;
+
+        await delivery.RunOneAsync(token);
+        var due = clock.Now.AddSeconds(2);
+        Assert.Equal(due, store.GetNextDeliveryPlan()?.DueAt);
+        Assert.Equal(1, api.Count("sendMessage"));
+        Assert.Equal(due, await delivery.RunOneAsync(token));
+        Assert.Equal(1, api.Count("sendMessage"));
+
+        var resumedStore = ReopenStore();
+        using var resumedDelivery = CreateDeliveryWorker(resumedStore);
+        clock.Now = due.AddTicks(-1);
+        Assert.Equal(due, await resumedDelivery.RunOneAsync(token));
+        Assert.Equal(1, api.Count("sendMessage"));
+
+        api.OverrideSend = null;
+        clock.Now = due;
+        await resumedDelivery.RunOneAsync(token);
+        Assert.Equal(2, api.Count("sendMessage"));
+        Assert.Null(resumedStore.GetNextDeliveryPlan());
+        Assert.Empty(resumedStore.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
+    public async Task RestartResumesAtTheFailedPartUsingCurrentFormatAndValidCodes()
+    {
+        var subscription = store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text).Subscription;
+        var a = Code("ALPHA") with { Note = new string('a', 2800) };
+        var b = Code("BETA") with { Note = new string('b', 2800) };
+        var c = Code("GAMMA") with { Note = new string('c', 2800) };
+        Apply(a, b, c);
+        using var delivery = CreateDeliveryWorker();
+        var token = TestContext.Current.CancellationToken;
+
+        await delivery.RunOneAsync(token);
+        Assert.Contains("<code>ALPHA</code>", Text(api.Last("sendMessage")));
+        Assert.Equal(clock.Now.AddSeconds(1), await delivery.RunOneAsync(token));
+        api.OverrideSend = _ => throw new HttpRequestException("Temporary mock network error");
+        clock.Now = clock.Now.AddSeconds(1);
+        await delivery.RunOneAsync(token);
+        Assert.Contains("<code>BETA</code>", Text(api.Last("sendMessage")));
+        Assert.Equal(clock.Now.AddSeconds(5), store.GetNextDeliveryPlan()?.DueAt);
+
+        var reopened = ReopenStore();
+        Assert.True(reopened.ChangeFormat(Owner, Pair.Id, subscription.Id, SubscriptionFormat.Link));
+        Assert.True(reopened.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([a, b], null)));
+        using var resumedDelivery = CreateDeliveryWorker(reopened);
+        api.OverrideSend = null;
+        clock.Now = clock.Now.AddSeconds(5);
+        await resumedDelivery.RunOneAsync(token);
+        Assert.Contains("code=BETA", Text(api.Last("sendMessage")));
+        Assert.DoesNotContain("code=ALPHA", Text(api.Last("sendMessage")));
+        clock.Now = clock.Now.AddSeconds(1);
+        await resumedDelivery.RunOneAsync(token);
+
+        Assert.Equal(3, api.Count("sendMessage"));
+        Assert.All(api.Calls.Where(call => call.Method == "sendMessage"),
+            call => Assert.InRange(XElement.Parse($"<root>{Text(call)}</root>").Value.Length, 1, 4096));
+        Assert.DoesNotContain(api.Calls.Where(call => call.Method == "sendMessage"),
+            call => Text(call).Contains("GAMMA", StringComparison.Ordinal));
+        Assert.Null(reopened.GetNextDeliveryPlan());
+        Assert.Empty(reopened.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
+    public async Task ExpiringBetweenPlanningAndDeliveryCompletesWithoutSending()
+    {
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        var expiresAt = clock.Now.AddSeconds(5);
+        Apply(Code("STREAM") with { Sections = PromoCodeSection.Livestream, ExpiresAt = expiresAt });
+        var job = Assert.Single(store.GetDueImmediateDeliveries(10));
+        store.PlanDelivery([job], (kind, items) => TelegramCards.Plan(Pair, kind, items));
+
+        using var delivery = CreateDeliveryWorker();
+        clock.Now = expiresAt;
+        await delivery.RunOneAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, api.Count("sendMessage"));
+        Assert.Null(store.GetNextDeliveryPlan());
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
+    public async Task BlockedChatStopsReceivingBatchesAndAnotherChatCanStillReceive()
+    {
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
+        Apply(Code("ALPHA"));
+        api.OverrideSend = call => call.Payload.GetProperty("chat_id").GetInt64() == Owner
+            ? FakeApi.Reply(HttpStatusCode.Forbidden, """
+                {"ok":false,"error_code":403,"description":"Forbidden: bot was blocked by the user"}
+                """)
+            : null;
+        using var delivery = CreateDeliveryWorker();
+        var token = TestContext.Current.CancellationToken;
+        await delivery.RunOneAsync(token);
+        Assert.Equal(1, api.Count("sendMessage"));
+        Assert.Equal(clock.Now.AddMilliseconds(50), await delivery.RunOneAsync(token));
+        clock.Now = clock.Now.AddMilliseconds(50);
+        await delivery.RunOneAsync(token);
+        Assert.Equal(Other, api.Last("sendMessage").Payload.GetProperty("chat_id").GetInt64());
+
+        clock.Now = clock.Now.AddDays(1);
+        var reopened = ReopenStore();
+        Assert.True(reopened.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([Code("BETA")], null)));
+        Assert.Equal(Other, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Subscription.ChatId);
+
+        api.OverrideSend = null;
+        await Command("/start");
+        clock.Now = clock.Now.AddDays(1);
+        Assert.True(reopened.ApplySnapshot(Pair.Id, FirstDay.AddDays(2), 1, new PromoCodeSnapshot([Code("GAMMA")], null)));
+        Assert.Contains(reopened.GetDueImmediateDeliveries(10), job => job.Subscription.ChatId == Owner);
+    }
+
+    [Fact]
+    public async Task SenderWakesForWelcomeAndSkipsAStoredPlanAfterUnsubscription()
+    {
+        Apply(Code("ALPHA"));
+        using var delivery = CreateDeliveryWorker();
+        var token = TestContext.Current.CancellationToken;
+        Assert.Null(await delivery.RunOneAsync(token));
+        var subscription = store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text).Subscription;
+        await delivery.RunOneAsync(token);
+        Assert.Contains("<code>ALPHA</code>", Text(api.Last("sendMessage")));
+
+        clock.Now = clock.Now.AddDays(1);
+        Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([Code("BETA")], null)));
+        var job = Assert.Single(store.GetDueImmediateDeliveries(10));
+        store.PlanDelivery([job], (kind, items) => TelegramCards.Plan(Pair, kind, items));
+        Assert.True(store.Unsubscribe(Owner, Pair.Id, subscription.Id));
+        await delivery.RunOneAsync(token);
+
+        Assert.Equal(1, api.Count("sendMessage"));
+        Assert.Null(store.GetNextDeliveryPlan());
+    }
+
+    [Fact]
+    public async Task HostedWorkerDeliversAWelcomeAddedWhileIdle()
+    {
+        Apply(Code("ALPHA"));
+        using var delivery = CreateDeliveryWorker();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.OverrideSend = _ =>
+        {
+            sent.TrySetResult();
+            return null;
+        };
+        await delivery.StartAsync(timeout.Token);
+        try
+        {
+            store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+            await sent.Task.WaitAsync(timeout.Token);
+            while (store.GetNextDeliveryPlan() is not null)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
+            }
+
+            Assert.Contains("code=ALPHA", Text(api.Last("sendMessage")));
+            Assert.Empty(store.GetDueImmediateDeliveries(10));
+        }
+        finally
+        {
+            await delivery.StopAsync(TestContext.Current.CancellationToken);
+        }
     }
 
     [Fact]
@@ -268,6 +478,20 @@ public sealed class TelegramInterfaceTests : IDisposable
         new Update { Message = new Message { Id = 1, Chat = new Chat { Id = Owner, Type = ChatType.Private }, Text = text } },
         "PromoTestBot", TestContext.Current.CancellationToken);
 
+    private PromoCodeStore ReopenStore()
+    {
+        var database = new SqliteDatabase(path);
+        database.Initialize(Moscow, Pair);
+        return new PromoCodeStore(database, clock, Moscow);
+    }
+
+    private TelegramDeliveryWorker CreateDeliveryWorker(PromoCodeStore? storage = null)
+    {
+        var targetStore = storage ?? store;
+        return new TelegramDeliveryWorker(targetStore, new HourlyNotificationQueue(targetStore, clock, Moscow),
+            new TelegramMessages(bot), [Pair], clock, NullLogger<TelegramDeliveryWorker>.Instance);
+    }
+
     private Task Callback(string data, long chat = Owner, long? sender = null) => updates.HandleAsync(
         new Update
         {
@@ -318,6 +542,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     {
         public ConcurrentQueue<ApiCall> Calls { get; } = new();
         public bool RejectRepeatedEdits { get; set; }
+        public Func<ApiCall, HttpResponseMessage?>? OverrideSend { get; set; }
         public bool ReturnStartFromPolling { get; set; }
         public TaskCompletionSource SecondPoll { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int polls;
@@ -331,7 +556,12 @@ public sealed class TelegramInterfaceTests : IDisposable
             var method = request.RequestUri!.Segments[^1];
             var body = request.Content is null ? "{}" : await request.Content.ReadAsStringAsync(cancellationToken);
             using var json = JsonDocument.Parse(body);
-            Calls.Enqueue(new ApiCall(method, json.RootElement.Clone()));
+            var call = new ApiCall(method, json.RootElement.Clone());
+            Calls.Enqueue(call);
+            if (method == "sendMessage" && OverrideSend?.Invoke(call) is { } overridden)
+            {
+                return overridden;
+            }
             if (method == "editMessageText" && RejectRepeatedEdits)
             {
                 if (body == lastEdit)
@@ -369,7 +599,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             };
         }
 
-        private static HttpResponseMessage Reply(HttpStatusCode status, string json) =>
+        public static HttpResponseMessage Reply(HttpStatusCode status, string json) =>
             new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
     }
 }

@@ -67,12 +67,15 @@ internal sealed class TelegramUpdateHandler(
         _ => ShowStaleButtonAsync(target)
     };
 
-    private Task ShowStartAsync(ChatTarget target) => messages.MenuAsync(target,
-        "Я показываю промокоды и присылаю новые коды по подписке.",
-        Keyboard(
-            [Button("Подписаться", "subscribe")],
-            [Button("Все коды", "codes"), Button("Новые", "new")],
-            [Button("Мои подписки", "subscriptions"), Button("Время уведомлений", "notifications")]));
+    private Task ShowStartAsync(ChatTarget target)
+    {
+        store.UnblockDeliveries(target.Id);
+        return messages.MenuAsync(target, "Я показываю промокоды и присылаю новые коды по подписке.",
+            Keyboard(
+                [Button("Подписаться", "subscribe")],
+                [Button("Все коды", "codes"), Button("Новые", "new")],
+                [Button("Мои подписки", "subscriptions"), Button("Время уведомлений", "notifications")]));
+    }
 
     private Task ShowGamesAsync(ChatTarget target, string action) =>
         messages.MenuAsync(target, "Выберите игру.",
@@ -110,19 +113,6 @@ internal sealed class TelegramUpdateHandler(
         };
         await messages.MenuAsync(target, $"Подписка на <b>{PairName(pair)}</b> оформлена.{status}",
             Keyboard([Button("Мои подписки", "subscriptions"), Button("Время уведомлений", "notifications")]));
-
-        if (result.CatalogStatus == SubscriptionCatalogStatus.HasActiveCodes &&
-            store.GetPendingWelcome(result.Subscription) is { } delivery)
-        {
-            if (delivery.Codes.Count > 0)
-            {
-                var cards = TelegramCards.Render($"{pair.GameName} × {pair.SourceName} — действующие коды",
-                    pair, delivery.Format, delivery.Codes);
-                await messages.SendCardsAsync(target, cards);
-            }
-
-            store.CompleteWelcome(delivery);
-        }
     }
 
     private Task ShowSubscriptionsAsync(ChatTarget target, bool removeOnly)

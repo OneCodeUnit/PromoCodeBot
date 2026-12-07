@@ -54,8 +54,10 @@ internal sealed class TelegramMessages(ITelegramBotClient bot)
     {
         foreach (var card in cards)
         {
-            await bot.SendMessage(target.Id, card, parseMode: ParseMode.Html, linkPreviewOptions: DisabledPreview,
-                cancellationToken: target.Token);
+            await SendTextAsync(target.Id, card, target.Token);
         }
     }
+
+    public Task SendTextAsync(long chatId, string html, CancellationToken token) =>
+        bot.SendMessage(chatId, html, parseMode: ParseMode.Html, linkPreviewOptions: DisabledPreview, cancellationToken: token);
 }

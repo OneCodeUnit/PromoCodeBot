@@ -266,7 +266,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         database.Initialize(Moscow, Game8, OtherGame);
 
-        Assert.Equal(4L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(5L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name = 'current_codes';"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM codes_game8;"));
         Assert.Equal("ALPHA", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
@@ -405,7 +405,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(4L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(5L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
@@ -497,6 +497,9 @@ public sealed class PromoCodeStoreTests : IDisposable
 
     private void RestoreVersionTwoQueueSchema() => ReadScalar(
         """
+        DROP TABLE delivery_plan_jobs;
+        DROP TABLE delivery_plans;
+        DROP TABLE delivery_chat_state;
         DROP TABLE schedule_settings;
         CREATE TABLE notification_preferences (chat_id INTEGER PRIMARY KEY, local_time_ticks INTEGER NOT NULL);
         INSERT INTO notification_preferences SELECT chat_id, local_hour * 36000000000 FROM notification_hours;

@@ -50,7 +50,7 @@ public sealed partial class PromoCodeStore
             .Where(entry => entry.Code.IsActiveAt(now))
             .Select(entry => new DeliveryCode(entry.Code.Key, entry.AppearanceId ??
                 throw new InvalidDataException($"No appearance batch for active code {entry.Code.Key}."))).ToArray();
-        if (created && codes.Length > 0)
+        if (created && codes.Length > 0 && !IsDeliveryBlocked(transaction, chatId))
         {
             EnqueueWelcome(transaction, subscription, now, codes);
         }
@@ -58,6 +58,11 @@ public sealed partial class PromoCodeStore
         var status = codes.Length > 0 ? SubscriptionCatalogStatus.HasActiveCodes :
             lastSuccess is null ? SubscriptionCatalogStatus.WaitingForFirstCheck : SubscriptionCatalogStatus.NoActiveCodes;
         transaction.Commit();
+        if (created && codes.Length > 0)
+        {
+            SignalDeliveryChange();
+        }
+
         return new SubscriptionResult(subscription, created, status);
     }
 
@@ -121,6 +126,7 @@ public sealed partial class PromoCodeStore
             SELECT s.id, s.chat_id, s.pair_id, s.format, q.id, q.kind, q.batch_id, q.part_number, q.codes
             FROM delivery_queue q JOIN subscriptions s ON s.id = q.subscription_id
             WHERE q.state = 'pending' AND {lane} AND {due} <= $through
+                AND NOT EXISTS (SELECT 1 FROM delivery_plan_jobs j WHERE j.job_id = q.id)
             ORDER BY {due}, q.id LIMIT $limit;
             """, ("$through", through.UtcTicks), ("$limit", limit));
         using var reader = command.ExecuteReader();
@@ -186,7 +192,9 @@ public sealed partial class PromoCodeStore
             SELECT s.pair_id, s.id, 'new', $batch, 1, $codes, 'pending',
                    COALESCE(json_extract($due, '$[' || h.local_hour || ']'), $now), h.local_hour IS NOT NULL
             FROM subscriptions s LEFT JOIN notification_hours h ON h.chat_id = s.chat_id
-            WHERE s.pair_id = $pair ORDER BY s.id;
+            WHERE s.pair_id = $pair
+                AND NOT EXISTS (SELECT 1 FROM delivery_chat_state d WHERE d.chat_id = s.chat_id AND d.blocked = 1)
+            ORDER BY s.id;
             """, ("$batch", id), ("$codes", JsonSerializer.Serialize(codes, StoredJson)),
             ("$pair", pairId), ("$due", JsonSerializer.Serialize(dueByHour)), ("$now", now.UtcTicks));
         insert.ExecuteNonQuery();

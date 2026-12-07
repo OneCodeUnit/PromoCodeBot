@@ -48,7 +48,7 @@ internal static class TelegramCards
         var length = 0;
         foreach (var block in blocks)
         {
-            var lines = block.SelectMany(RenderLine).ToArray();
+            var lines = block.SelectMany(line => RenderLine(line, MessageLimit)).ToArray();
             var wholeBlock = JoinLines(lines);
             if (wholeBlock.Length <= MessageLimit)
             {
@@ -93,6 +93,63 @@ internal static class TelegramCards
 
     public static string Escape(string value) => WebUtility.HtmlEncode(value);
 
+    public static DeliveryDraft Plan(PromoCodePair pair, DeliveryKind kind, IReadOnlyList<DeliveryItem> items)
+    {
+        var title = $"{pair.GameName} × {pair.SourceName} — {(kind == DeliveryKind.Welcome ? "действующие коды" : "новые коды")}";
+        var limit = MessageLimit - title.Length - 2;
+        if (limit < 2)
+        {
+            throw new InvalidDataException("Telegram delivery heading exceeds the message limit.");
+        }
+
+        var pages = new List<DeliveryFragment[]>();
+        var page = new List<DeliveryFragment>();
+        var length = 0;
+        foreach (var item in items)
+        {
+            var text = CodeBlock(pair, SubscriptionFormat.Text, item.Code, expired: false)
+                .SelectMany(line => RenderLine(line, limit)).ToArray();
+            var link = CodeBlock(pair, SubscriptionFormat.Link, item.Code, expired: false)
+                .SelectMany(line => RenderLine(line, limit)).ToArray();
+            var wholeCode = JoinLines(text);
+            if (wholeCode.Length <= limit)
+            {
+                Add(item.Identity, wholeCode, JoinLines(link));
+                continue;
+            }
+
+            for (var index = 0; index < text.Length; index++)
+            {
+                Add(item.Identity, text[index], link[index]);
+            }
+        }
+
+        if (page.Count > 0)
+        {
+            pages.Add(page.ToArray());
+        }
+
+        return new DeliveryDraft($"<b>{Escape(title)}</b>", pages.ToArray());
+
+        void Add(DeliveryCode identity, Rendered text, Rendered link)
+        {
+            if (length > 0 && length + 2 + text.Length > limit)
+            {
+                pages.Add(page.ToArray());
+                page.Clear();
+                length = 0;
+            }
+
+            if (length > 0)
+            {
+                length += 2;
+            }
+
+            page.Add(new DeliveryFragment(identity, text.Html, link.Html));
+            length += text.Length;
+        }
+    }
+
     private static List<Part[]> CodeBlock(PromoCodePair pair, SubscriptionFormat format, PromoCode code, bool expired)
     {
         var codePart = !expired && format == SubscriptionFormat.Link
@@ -114,7 +171,7 @@ internal static class TelegramCards
 
     private static bool IsHttps(Uri? uri) => uri is { IsAbsoluteUri: true, Scheme: "https", UserInfo.Length: 0 };
 
-    private static IEnumerable<Rendered> RenderLine(Part[] line)
+    private static IEnumerable<Rendered> RenderLine(Part[] line, int limit)
     {
         var buffer = new StringBuilder();
         var length = 0;
@@ -122,7 +179,7 @@ internal static class TelegramCards
         {
             for (var start = 0; start < part.Text.Length;)
             {
-                var size = Math.Min(MessageLimit - length, part.Text.Length - start);
+                var size = Math.Min(limit - length, part.Text.Length - start);
                 if (size > 0 && start + size < part.Text.Length && char.IsHighSurrogate(part.Text[start + size - 1]))
                 {
                     size--;

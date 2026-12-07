@@ -56,6 +56,11 @@ public sealed partial class PromoCodeStore
         WriteCheck(transaction, pairId, cycle, attempt, now, "succeeded");
         PruneBatches(transaction, pairId, table);
         transaction.Commit();
+        if (batchId is not null)
+        {
+            SignalDeliveryChange();
+        }
+
         return true;
     }
 
@@ -161,6 +166,13 @@ public sealed partial class PromoCodeStore
     {
         using var command = transaction.Command(
             $"""
+            DELETE FROM delivery_queue
+            WHERE pair_id = $pair AND state IN ('delivered', 'cancelled')
+                AND batch_id IN (
+                    SELECT b.id FROM batches b WHERE b.pair_id = $pair
+                        AND b.id < (SELECT MAX(id) FROM batches WHERE pair_id = $pair)
+                        AND NOT EXISTS (SELECT 1 FROM {table} c WHERE c.pair_id = $pair AND c.appearance_batch_id = b.id)
+                );
             DELETE FROM batches
             WHERE pair_id = $pair
                 AND id < (SELECT MAX(id) FROM batches WHERE pair_id = $pair)

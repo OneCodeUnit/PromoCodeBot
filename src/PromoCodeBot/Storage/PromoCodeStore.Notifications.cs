@@ -38,11 +38,13 @@ public sealed partial class PromoCodeStore
             """
             UPDATE delivery_queue SET available_utc = $due, hourly = $hourly
             WHERE kind = 'new' AND state = 'pending' AND retry_after_utc IS NULL
-                AND subscription_id IN (SELECT id FROM subscriptions WHERE chat_id = $chat);
+                AND subscription_id IN (SELECT id FROM subscriptions WHERE chat_id = $chat)
+                AND NOT EXISTS (SELECT 1 FROM delivery_plan_jobs j WHERE j.job_id = delivery_queue.id);
             """, ("$chat", chatId), ("$hourly", localHour.HasValue),
             ("$due", NotificationDueAt(timeProvider.GetUtcNow(), localHour).UtcTicks));
         reschedule.ExecuteNonQuery();
         transaction.Commit();
+        SignalDeliveryChange();
         return true;
     }
 
