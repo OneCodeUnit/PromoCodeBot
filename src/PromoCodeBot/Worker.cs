@@ -1,15 +1,19 @@
-using PromoCodeBot.Catalog;
+using PromoCodeBot.Game8;
 
 namespace PromoCodeBot;
 
-internal sealed class Worker(
-    PromoCodePair pair,
-    TimeProvider timeProvider,
-    ILogger<Worker> logger) : BackgroundService
+internal sealed class Worker(ScheduledGame8Check check, TimeProvider timeProvider) : BackgroundService
 {
-    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("PromoCodeBot started for {PairId} at {StartedAtUtc}.", pair.Id, timeProvider.GetUtcNow());
-        return Task.CompletedTask;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var runAt = await check.RunIfDueAsync(stoppingToken);
+            var delay = runAt - timeProvider.GetUtcNow();
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, timeProvider, stoppingToken);
+            }
+        }
     }
 }

@@ -3,6 +3,7 @@ namespace PromoCodeBot.Catalog;
 public sealed record PromoCodePair(
     string Id,
     string GameName,
+    string SourceId,
     string SourceName,
     Uri SourceUrl,
     string RedemptionUrlTemplate)
@@ -10,6 +11,7 @@ public sealed record PromoCodePair(
     public static PromoCodePair ZenlessZoneZeroGame8 { get; } = new(
         Id: "zzz-game8",
         GameName: "Zenless Zone Zero",
+        SourceId: "game8",
         SourceName: "Game8",
         SourceUrl: new Uri("https://game8.co/games/Zenless-Zone-Zero/archives/435683"),
         RedemptionUrlTemplate: "https://zenless.hoyoverse.com/redemption?code={code}");

@@ -27,20 +27,21 @@ public sealed partial class PromoCodeStore
         }
 
         var now = timeProvider.GetUtcNow();
-        var previous = ReadCurrentCodes(transaction, pairId)
+        var table = SqliteDatabase.CodesTable(transaction, pairId);
+        var previous = ReadCurrentCodes(transaction, pairId, table)
             .ToDictionary(entry => entry.Code.Key, StringComparer.OrdinalIgnoreCase);
         var appeared = snapshot.Codes.Where(code => code.IsActiveAt(now) &&
             (!previous.TryGetValue(code.Key, out var old) || !old.Code.IsActiveAt(now))).ToArray();
         var newKeys = appeared.Select(code => code.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var batchId = appeared.Length == 0 ? (long?)null : InsertBatch(transaction, pairId, now, appeared);
 
-        using var delete = transaction.Command("DELETE FROM current_codes WHERE pair_id = $pair;", ("$pair", pairId));
+        using var delete = transaction.Command($"DELETE FROM {table} WHERE pair_id = $pair;", ("$pair", pairId));
         delete.ExecuteNonQuery();
         for (var index = 0; index < snapshot.Codes.Count; index++)
         {
             var code = snapshot.Codes[index];
             var appearanceId = newKeys.Contains(code.Key) ? batchId : previous.GetValueOrDefault(code.Key)?.AppearanceId;
-            InsertCode(transaction, pairId, code, appearanceId, index);
+            InsertCode(transaction, pairId, table, code, appearanceId, index);
         }
 
         if (batchId is { } id)
@@ -53,7 +54,7 @@ public sealed partial class PromoCodeStore
             ("$now", now.UtcTicks), ("$note", snapshot.AlternativeCodesNote), ("$pair", pairId));
         update.ExecuteNonQuery();
         WriteCheck(transaction, pairId, cycle, attempt, now, "succeeded");
-        PruneBatches(transaction, pairId);
+        PruneBatches(transaction, pairId, table);
         transaction.Commit();
         return true;
     }
@@ -63,7 +64,7 @@ public sealed partial class PromoCodeStore
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
         var (lastSuccessfulAt, note) = ReadCatalogMetadata(transaction, pairId);
-        var codes = ReadCurrentCodes(transaction, pairId);
+        var codes = ReadCurrentCodes(transaction, pairId, SqliteDatabase.CodesTable(transaction, pairId));
         var now = timeProvider.GetUtcNow();
         return new CatalogView(lastSuccessfulAt, note,
             codes.Where(entry => entry.Code.IsActiveAt(now)).Select(entry => entry.Code).ToArray(),
@@ -87,7 +88,7 @@ public sealed partial class PromoCodeStore
         var detectedAt = reader.ReadUtc(1);
         reader.Close();
         var now = timeProvider.GetUtcNow();
-        var codes = ReadCurrentCodes(transaction, pairId)
+        var codes = ReadCurrentCodes(transaction, pairId, SqliteDatabase.CodesTable(transaction, pairId))
             .Where(entry => entry.AppearanceId == id && entry.Code.IsActiveAt(now)).Select(entry => entry.Code).ToArray();
         return new BatchView(id, detectedAt, codes);
     }
@@ -105,13 +106,13 @@ public sealed partial class PromoCodeStore
         return (reader.IsDBNull(0) ? null : reader.ReadUtc(0), reader.IsDBNull(1) ? null : reader.GetString(1));
     }
 
-    private static List<CurrentCode> ReadCurrentCodes(SqliteTransaction transaction, string pairId)
+    private static List<CurrentCode> ReadCurrentCodes(SqliteTransaction transaction, string pairId, string table)
     {
         using var command = transaction.Command(
-            """
+            $"""
             SELECT code, code_key, region, rewards, sections, note, declared_expired, expires_utc,
                    expires_offset_minutes, appearance_batch_id
-            FROM current_codes WHERE pair_id = $pair ORDER BY position;
+            FROM {table} WHERE pair_id = $pair ORDER BY position;
             """, ("$pair", pairId));
         using var reader = command.ExecuteReader();
         var codes = new List<CurrentCode>();
@@ -129,11 +130,11 @@ public sealed partial class PromoCodeStore
         return codes;
     }
 
-    private static void InsertCode(SqliteTransaction transaction, string pairId, PromoCode code, long? appearanceId, int position)
+    private static void InsertCode(SqliteTransaction transaction, string pairId, string table, PromoCode code, long? appearanceId, int position)
     {
         using var command = transaction.Command(
-            """
-            INSERT INTO current_codes (pair_id, code_key, code, region, rewards, sections, note, declared_expired,
+            $"""
+            INSERT INTO {table} (pair_id, code_key, code, region, rewards, sections, note, declared_expired,
                                        expires_utc, expires_offset_minutes, appearance_batch_id, position)
             VALUES ($pair, $key, $code, $region, $rewards, $sections, $note, $expired, $expiry, $offset, $batch, $position);
             """, ("$pair", pairId), ("$key", code.Key), ("$code", code.Code), ("$region", code.Region),
@@ -153,14 +154,14 @@ public sealed partial class PromoCodeStore
         return (long)command.ExecuteScalar()!;
     }
 
-    private static void PruneBatches(SqliteTransaction transaction, string pairId)
+    private static void PruneBatches(SqliteTransaction transaction, string pairId, string table)
     {
         using var command = transaction.Command(
-            """
+            $"""
             DELETE FROM batches
             WHERE pair_id = $pair
                 AND id < (SELECT MAX(id) FROM batches WHERE pair_id = $pair)
-                AND NOT EXISTS (SELECT 1 FROM current_codes c WHERE c.pair_id = $pair AND c.appearance_batch_id = batches.id)
+                AND NOT EXISTS (SELECT 1 FROM {table} c WHERE c.pair_id = $pair AND c.appearance_batch_id = batches.id)
                 AND NOT EXISTS (SELECT 1 FROM delivery_queue q WHERE q.pair_id = $pair AND q.batch_id = batches.id);
             """, ("$pair", pairId));
         command.ExecuteNonQuery();

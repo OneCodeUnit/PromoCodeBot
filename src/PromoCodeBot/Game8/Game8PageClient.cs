@@ -22,7 +22,16 @@ public sealed class Game8PageClient(HttpClient httpClient)
             throw new InvalidDataException("Game8 returned a response without a text/html content type.");
         }
 
-        var html = await response.Content.ReadAsStringAsync(cancellationToken);
+        string html;
+        try
+        {
+            html = await response.Content.ReadAsStringAsync(cancellationToken);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidDataException("Game8 returned HTML with an unsupported character encoding.", exception);
+        }
+
         if (string.IsNullOrWhiteSpace(html))
         {
             throw new InvalidDataException("Game8 returned an empty HTML response.");

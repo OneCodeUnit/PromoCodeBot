@@ -1,0 +1,260 @@
+using System.Net;
+using System.Text;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
+using PromoCodeBot.Catalog;
+using PromoCodeBot.Game8;
+using PromoCodeBot.Scheduling;
+using PromoCodeBot.Storage;
+
+namespace PromoCodeBot.Tests;
+
+public sealed class ScheduledGame8CheckTests : IDisposable
+{
+    private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
+    private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
+    private static readonly DailyCheckSchedule Schedule = new(new TimeOnly(9, 0), Moscow);
+    private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-schedule-{Guid.NewGuid():N}", "bot.db");
+    private readonly TestClock clock = new(Utc(7, 5));
+    private readonly PromoCodeStore store;
+
+    public ScheduledGame8CheckTests() => store = OpenStore();
+
+    [Fact]
+    public async Task FirstCheckRunsImmediatelyAndSixFailuresUseOnlyFiveHourlyRetries()
+    {
+        var handler = new StubHandler(() => Reply(HttpStatusCode.Accepted, ""));
+        using var client = new HttpClient(handler);
+        var check = CreateCheck(client, store);
+        var token = TestContext.Current.CancellationToken;
+
+        for (var attempt = 1; attempt <= 6; attempt++)
+        {
+            var now = clock.Now;
+            var due = await check.RunIfDueAsync(token);
+            Assert.Equal(attempt, handler.Calls);
+            var stored = Assert.IsType<CheckCycle>(store.GetLatestCheck(Pair.Id));
+            Assert.Equal(new DateOnly(2026, 12, 7), stored.Date);
+            Assert.Equal(attempt, stored.Attempt);
+            if (attempt < 6)
+            {
+                Assert.Equal(CheckResult.Retry, stored.Result);
+                Assert.Equal(now.AddHours(1), due);
+                Assert.Equal(due, stored.NextAttemptAt);
+                clock.Now = due.AddTicks(-1);
+                Assert.Equal(due, await check.RunIfDueAsync(token));
+                Assert.Equal(attempt, handler.Calls);
+            }
+            else
+            {
+                Assert.Equal(CheckResult.Failed, stored.Result);
+                Assert.Null(stored.NextAttemptAt);
+                Assert.Equal(Utc(8, 6), due);
+            }
+
+            clock.Now = due;
+        }
+
+        await check.RunIfDueAsync(token);
+        Assert.Equal(7, handler.Calls);
+        Assert.Equal(new DateOnly(2026, 12, 8), store.GetLatestCheck(Pair.Id)?.Date);
+        Assert.Equal(1, store.GetLatestCheck(Pair.Id)?.Attempt);
+        Assert.Null(store.GetCatalog(Pair.Id).LastSuccessfulAt);
+    }
+
+    [Fact]
+    public async Task StartingBeforeTheDailyTimeConsumesTheCurrentLocalCycle()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token);
+        using var client = new HttpClient(new StubHandler(() => Reply(HttpStatusCode.OK, html)));
+        var check = CreateCheck(client, store);
+        clock.Now = Utc(7, 2);
+
+        Assert.Equal(Utc(8, 6), await check.RunIfDueAsync(token));
+        Assert.Equal(new DateOnly(2026, 12, 7), store.GetLatestCheck(Pair.Id)?.Date);
+    }
+
+    [Theory]
+    [InlineData(28, 29, 1, 0)] // Spring gap: 02:30 becomes 03:00 local.
+    [InlineData(24, 25, 0, 30)] // Fall overlap: use the first 02:30 local.
+    public void DailyTimeHandlesDaylightSavingTransitions(int previousDay, int transitionDay, int hour, int minute)
+    {
+        var month = transitionDay == 29 ? 3 : 10;
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+        var schedule = new DailyCheckSchedule(new TimeOnly(2, 30), zone);
+        var previous = new DateTimeOffset(2026, month, previousDay, 5, 0, 0, TimeSpan.Zero);
+        var last = new CheckCycle(DateOnly.FromDateTime(previous.UtcDateTime), 1, previous, null, CheckResult.Succeeded, null);
+
+        var next = schedule.Next(last, previous);
+
+        Assert.Equal(new DateTimeOffset(2026, month, transitionDay, hour, minute, 0, TimeSpan.Zero), next.DueAt);
+    }
+
+    [Fact]
+    public async Task RestartResumesHourlyRetryAndPartialHtmlPreservesTheLastSuccess()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token);
+        var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
+        using var client = new HttpClient(handler);
+        var check = CreateCheck(client, store);
+        store.Subscribe(123, Pair.Id, SubscriptionFormat.Text);
+        Assert.Equal(Utc(8, 6), await check.RunIfDueAsync(token));
+        var firstSuccess = store.GetCatalog(Pair.Id).LastSuccessfulAt;
+        var firstBatch = store.GetLatestBatch(Pair.Id)?.Id;
+        var firstJob = Assert.Single(store.GetDueDeliveries(10)).Id;
+
+        handler.Response = () => Reply(HttpStatusCode.OK, "<html>Please wait</html>");
+        clock.Now = Utc(8, 6);
+        Assert.Equal(Utc(8, 7), await check.RunIfDueAsync(token));
+        Assert.Equal(2, handler.Calls);
+
+        var reopened = OpenStore();
+        var restartedCheck = CreateCheck(client, reopened);
+        clock.Now = Utc(8, 6).AddMinutes(30);
+        Assert.Equal(Utc(8, 7), await restartedCheck.RunIfDueAsync(token));
+        Assert.Equal(2, handler.Calls);
+        Assert.Equal(firstSuccess, reopened.GetCatalog(Pair.Id).LastSuccessfulAt);
+        Assert.Equal(firstBatch, reopened.GetLatestBatch(Pair.Id)?.Id);
+        Assert.Equal(firstJob, Assert.Single(reopened.GetDueDeliveries(10)).Id);
+
+        handler.Response = () => Reply(HttpStatusCode.OK, html);
+        clock.Now = Utc(8, 7);
+        Assert.Equal(Utc(9, 6), await restartedCheck.RunIfDueAsync(token));
+        Assert.Equal(3, handler.Calls);
+        Assert.Equal(2, reopened.GetLatestCheck(Pair.Id)?.Attempt);
+        Assert.Equal(CheckResult.Succeeded, reopened.GetLatestCheck(Pair.Id)?.Result);
+        Assert.Equal(clock.Now, reopened.GetCatalog(Pair.Id).LastSuccessfulAt);
+        Assert.Equal(firstBatch, reopened.GetLatestBatch(Pair.Id)?.Id);
+        Assert.Equal(firstJob, Assert.Single(reopened.GetDueDeliveries(10)).Id);
+    }
+
+    [Fact]
+    public async Task OverdueRetryAndMissedDailyCyclesBecomeOneCheck()
+    {
+        clock.Now = Utc(7, 23);
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token);
+        var handler = new StubHandler(() => Reply(HttpStatusCode.Accepted, ""));
+        using var client = new HttpClient(handler);
+        var check = CreateCheck(client, store);
+        Assert.Equal(Utc(8, 0), await check.RunIfDueAsync(token));
+
+        clock.Now = Utc(10, 10);
+        handler.Response = () => Reply(HttpStatusCode.OK, html);
+        Assert.Equal(Utc(11, 6), await check.RunIfDueAsync(token));
+        Assert.Equal(Utc(11, 6), await check.RunIfDueAsync(token));
+
+        Assert.Equal(2, handler.Calls);
+        Assert.Equal(new DateOnly(2026, 12, 10), store.GetLatestCheck(Pair.Id)?.Date);
+        Assert.Equal(1, store.GetLatestCheck(Pair.Id)?.Attempt);
+    }
+
+    [Fact]
+    public async Task RunningRetryThatCrossesTheDailyBoundaryCountsAsTheNewCycle()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token);
+        var handler = new StubHandler(() => Reply(HttpStatusCode.Accepted, ""));
+        using var client = new HttpClient(handler);
+        var check = CreateCheck(client, store);
+        clock.Now = Utc(8, 5).AddMinutes(-1);
+        Assert.True(store.RecordCheckFailure(Pair.Id, new DateOnly(2026, 12, 7), 1, Utc(8, 6).AddMinutes(-1), "Timeout"));
+
+        clock.Now = Utc(8, 6).AddMinutes(-1);
+        handler.Response = () =>
+        {
+            clock.Now = Utc(8, 6);
+            return Reply(HttpStatusCode.OK, html);
+        };
+
+        Assert.Equal(Utc(9, 6), await check.RunIfDueAsync(token));
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(new DateOnly(2026, 12, 8), store.GetLatestCheck(Pair.Id)?.Date);
+        Assert.Equal(1, store.GetLatestCheck(Pair.Id)?.Attempt);
+    }
+
+    [Fact]
+    public async Task TimeoutSchedulesRetryButHostCancellationDoesNotRecordAnAttempt()
+    {
+        using var client = new HttpClient(new StubHandler(() => throw new OperationCanceledException()));
+        var check = CreateCheck(client, store);
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.RunIfDueAsync(stopped.Token));
+        Assert.Null(store.GetLatestCheck(Pair.Id));
+
+        Assert.Equal(Utc(7, 6), await check.RunIfDueAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("Game8 request timed out.", store.GetLatestCheck(Pair.Id)?.Diagnostic);
+    }
+
+    [Fact]
+    public async Task UnsupportedHtmlEncodingIsRecordedAsAFailedAttempt()
+    {
+        using var client = new HttpClient(new StubHandler(() =>
+        {
+            var response = Reply(HttpStatusCode.OK, "<html></html>");
+            response.Content.Headers.ContentType!.CharSet = "not-a-real-charset";
+            return response;
+        }));
+        var check = CreateCheck(client, store);
+
+        Assert.Equal(Utc(7, 6), await check.RunIfDueAsync(TestContext.Current.CancellationToken));
+        Assert.Contains("unsupported character encoding", store.GetLatestCheck(Pair.Id)?.Diagnostic);
+    }
+
+    private PromoCodeStore OpenStore()
+    {
+        var database = new SqliteDatabase(path);
+        database.Initialize(Pair);
+        return new PromoCodeStore(database, clock, Moscow);
+    }
+
+    private ScheduledGame8Check CreateCheck(HttpClient client, PromoCodeStore storage) =>
+        new(Pair, new Game8PageClient(client), new Game8PageParser(), storage, Schedule, clock,
+            NullLogger<ScheduledGame8Check>.Instance);
+
+    private static Task<string> ReadFixture(CancellationToken token) =>
+        File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", "zzz-codes.html"), token);
+
+    private static DateTimeOffset Utc(int day, int hour) => new(2026, 12, day, hour, 0, 0, TimeSpan.Zero);
+
+    private static HttpResponseMessage Reply(HttpStatusCode status, string html) => new(status)
+    {
+        Content = new StringContent(html, Encoding.UTF8, "text/html")
+    };
+
+    public void Dispose()
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            ForeignKeys = true
+        }.ToString());
+        SqliteConnection.ClearPool(connection);
+        File.Delete(path);
+        File.Delete(path + "-wal");
+        File.Delete(path + "-shm");
+        Directory.Delete(Path.GetDirectoryName(path)!);
+    }
+
+    private sealed class TestClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class StubHandler(Func<HttpResponseMessage> response) : HttpMessageHandler
+    {
+        public Func<HttpResponseMessage> Response { get; set; } = response;
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls++;
+            return Task.FromResult(Response());
+        }
+    }
+}

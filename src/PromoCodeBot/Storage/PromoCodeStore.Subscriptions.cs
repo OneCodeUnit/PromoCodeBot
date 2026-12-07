@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using PromoCodeBot.Scheduling;
 
 namespace PromoCodeBot.Storage;
 
@@ -44,7 +45,8 @@ public sealed partial class PromoCodeStore
 
         var now = timeProvider.GetUtcNow();
         var (lastSuccess, _) = ReadCatalogMetadata(transaction, pairId);
-        var codes = ReadCurrentCodes(transaction, pairId).Where(entry => entry.Code.IsActiveAt(now))
+        var codes = ReadCurrentCodes(transaction, pairId, SqliteDatabase.CodesTable(transaction, pairId))
+            .Where(entry => entry.Code.IsActiveAt(now))
             .Select(entry => new DeliveryCode(entry.Code.Key, entry.AppearanceId ??
                 throw new InvalidDataException($"No appearance batch for active code {entry.Code.Key}."))).ToArray();
         if (created && codes.Length > 0)
@@ -87,7 +89,7 @@ public sealed partial class PromoCodeStore
         var removed = command.ExecuteNonQuery() == 1;
         if (removed)
         {
-            PruneBatches(transaction, pairId);
+            PruneBatches(transaction, pairId, SqliteDatabase.CodesTable(transaction, pairId));
         }
 
         transaction.Commit();
@@ -103,8 +105,8 @@ public sealed partial class PromoCodeStore
             """
             SELECT s.id, s.chat_id, s.pair_id, s.format, q.id, q.kind, q.batch_id, q.part_number, q.codes
             FROM delivery_queue q JOIN subscriptions s ON s.id = q.subscription_id
-            WHERE q.state = 'pending' AND q.next_attempt_utc <= $now
-            ORDER BY q.next_attempt_utc, q.id LIMIT $limit;
+            WHERE q.state = 'pending' AND q.available_utc <= $now AND q.next_attempt_utc <= $now
+            ORDER BY MAX(q.available_utc, q.next_attempt_utc), q.id LIMIT $limit;
             """, ("$now", timeProvider.GetUtcNow().UtcTicks), ("$limit", limit));
         using var reader = command.ExecuteReader();
         var deliveries = new List<PendingDelivery>();
@@ -152,22 +154,46 @@ public sealed partial class PromoCodeStore
     {
         using var command = transaction.Command(
             """
-            INSERT INTO delivery_queue (pair_id, subscription_id, kind, part_number, codes, state, next_attempt_utc)
-            VALUES ($pair, $subscription, 'welcome', 1, $codes, 'pending', $now);
+            INSERT INTO delivery_queue (pair_id, subscription_id, kind, part_number, codes, state, available_utc, next_attempt_utc)
+            VALUES ($pair, $subscription, 'welcome', 1, $codes, 'pending', $now, $now);
             """, ("$pair", subscription.PairId), ("$subscription", subscription.Id),
             ("$codes", JsonSerializer.Serialize(codes, StoredJson)), ("$now", now.UtcTicks));
         command.ExecuteNonQuery();
     }
 
-    private static void EnqueueBatch(
+    private void EnqueueBatch(
         SqliteTransaction transaction, string pairId, long id, DateTimeOffset now, DeliveryCode[] codes)
     {
-        using var command = transaction.Command(
+        var recipients = new List<(long SubscriptionId, DateTimeOffset DueAt)>();
+        using (var select = transaction.Command(
             """
-            INSERT INTO delivery_queue (pair_id, subscription_id, kind, batch_id, part_number, codes, state, next_attempt_utc)
-            SELECT pair_id, id, 'new', $batch, 1, $codes, 'pending', $now FROM subscriptions WHERE pair_id = $pair;
+            SELECT s.id, p.local_time_ticks FROM subscriptions s
+            LEFT JOIN notification_preferences p ON p.chat_id = s.chat_id
+            WHERE s.pair_id = $pair ORDER BY s.id;
+            """, ("$pair", pairId)))
+        using (var reader = select.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var time = reader.IsDBNull(1) ? (TimeOnly?)null : new TimeOnly(reader.GetInt64(1));
+                recipients.Add((reader.GetInt64(0), NotificationDueAt(now, time)));
+            }
+        }
+
+        using var insert = transaction.Command(
+            """
+            INSERT INTO delivery_queue (pair_id, subscription_id, kind, batch_id, part_number, codes, state, available_utc, next_attempt_utc)
+            VALUES ($pair, $subscription, 'new', $batch, 1, $codes, 'pending', $due, $now);
             """, ("$batch", id), ("$codes", JsonSerializer.Serialize(codes, StoredJson)),
-            ("$now", now.UtcTicks), ("$pair", pairId));
-        command.ExecuteNonQuery();
+            ("$pair", pairId), ("$subscription", 0L), ("$due", 0L), ("$now", now.UtcTicks));
+        foreach (var (subscriptionId, dueAt) in recipients)
+        {
+            insert.Parameters["$subscription"].Value = subscriptionId;
+            insert.Parameters["$due"].Value = dueAt.UtcTicks;
+            insert.ExecuteNonQuery();
+        }
     }
+
+    private DateTimeOffset NotificationDueAt(DateTimeOffset now, TimeOnly? localTime) =>
+        localTime is { } time ? DailyTime.AtOrAfter(now, time, timeZone) : now;
 }

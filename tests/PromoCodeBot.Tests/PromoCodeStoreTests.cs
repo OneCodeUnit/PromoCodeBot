@@ -11,6 +11,9 @@ public sealed class PromoCodeStoreTests : IDisposable
     private const long Chat = 9_000_000_001;
     private const long OtherChat = 9_000_000_002;
     private static readonly DateOnly FirstDay = new(2031, 4, 9);
+    private static readonly PromoCodePair Game8 = PromoCodePair.ZenlessZoneZeroGame8;
+    private static readonly PromoCodePair OtherGame = Game8 with { Id = OtherPair };
+    private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-tests-{Guid.NewGuid():N}", "bot.db");
     private readonly TestClock clock = new(new DateTimeOffset(2031, 4, 9, 0, 0, 0, TimeSpan.Zero));
     private readonly SqliteDatabase database;
@@ -19,8 +22,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     public PromoCodeStoreTests()
     {
         database = new SqliteDatabase(path);
-        database.Initialize(Pair, OtherPair);
-        store = new PromoCodeStore(database, clock);
+        database.Initialize(Game8, OtherGame);
+        store = new PromoCodeStore(database, clock, Moscow);
     }
 
     [Fact]
@@ -53,6 +56,128 @@ public sealed class PromoCodeStoreTests : IDisposable
             Assert.Equal(1, job.PartNumber);
             Assert.Equal(new DeliveryCode("ALPHA", batch.Id), Assert.Single(job.Codes));
         });
+    }
+
+    [Fact]
+    public void NotificationTimeIsPerChatAndAnAlreadyPassedTimeRollsOverToTomorrow()
+    {
+        const long laterChat = 9_000_000_003;
+        const long newcomer = 9_000_000_004;
+        var detectedAt = clock.Now.AddHours(7); // 10:00 in Moscow.
+        Assert.True(store.SetNotificationTime(Chat, new TimeOnly(9, 0)));
+        Assert.True(store.SetNotificationTime(OtherChat, new TimeOnly(10, 0)));
+        Assert.True(store.SetNotificationTime(laterChat, new TimeOnly(11, 0)));
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(laterChat, Pair, SubscriptionFormat.Text);
+        clock.Now = detectedAt;
+
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
+        Assert.Equal(OtherChat, Assert.Single(store.GetDueDeliveries(10)).Subscription.ChatId);
+
+        store.SetNotificationTime(newcomer, new TimeOnly(9, 0));
+        store.Subscribe(newcomer, Pair, SubscriptionFormat.Text);
+        Assert.Equal(DeliveryKind.Welcome,
+            Assert.Single(store.GetDueDeliveries(10), job => job.Subscription.ChatId == newcomer).Kind);
+
+        clock.Now = detectedAt.AddHours(1);
+        Assert.Contains(store.GetDueDeliveries(10), job => job.Subscription.ChatId == laterChat);
+        Assert.DoesNotContain(store.GetDueDeliveries(10), job => job.Subscription.ChatId == Chat);
+
+        clock.Now = detectedAt.AddHours(23).AddTicks(-1);
+        Assert.DoesNotContain(store.GetDueDeliveries(10), job => job.Subscription.ChatId == Chat);
+        clock.Now = detectedAt.AddHours(23);
+        var reopened = new PromoCodeStore(database, clock, Moscow);
+        Assert.Equal(new TimeOnly(9, 0), reopened.GetNotificationTime(Chat));
+        Assert.Contains(reopened.GetDueDeliveries(10), job => job.Subscription.ChatId == Chat);
+    }
+
+    [Fact]
+    public void ChangingThePreferenceReschedulesPendingBatchesAcrossPairs()
+    {
+        store.SetNotificationTime(Chat, new TimeOnly(16, 0));
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, OtherPair, SubscriptionFormat.Link);
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
+        Assert.True(store.ApplySnapshot(OtherPair, FirstDay, 1, Snapshot(Code("BETA"))));
+        Assert.Empty(store.GetDueDeliveries(10));
+
+        clock.Now = clock.Now.AddHours(1);
+        Assert.True(store.SetNotificationTime(Chat, new TimeOnly(5, 0))); // Due at 02:00 UTC.
+        Assert.Empty(store.GetDueDeliveries(10));
+        clock.Now = clock.Now.AddHours(1);
+        Assert.False(store.SetNotificationTime(Chat, new TimeOnly(5, 0)));
+        Assert.Equal(2, store.GetDueDeliveries(10).Count);
+        Assert.True(store.SetNotificationTime(Chat, new TimeOnly(16, 0)));
+        Assert.Empty(store.GetDueDeliveries(10));
+        Assert.True(store.SetNotificationTime(Chat, null));
+        Assert.Null(store.GetNotificationTime(Chat));
+        Assert.Equal(2, store.GetDueDeliveries(10).Count);
+    }
+
+    [Fact]
+    public void EarlierNotificationTimeDoesNotOverrideAnExistingDeliveryDelay()
+    {
+        store.SetNotificationTime(Chat, new TimeOnly(16, 0));
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
+        ReadScalar($"UPDATE delivery_queue SET next_attempt_utc = next_attempt_utc + {TimeSpan.TicksPerHour};");
+
+        Assert.True(store.SetNotificationTime(Chat, null));
+        Assert.Empty(store.GetDueDeliveries(10));
+
+        clock.Now = clock.Now.AddHours(1);
+        Assert.Single(store.GetDueDeliveries(10));
+    }
+
+    [Fact]
+    public void DifferentSitesUseDifferentTablesAndGamesOnOneSiteShareItsTable()
+    {
+        var secondSource = Game8 with { Id = "zzz-source2", SourceId = "source2" };
+        database.Initialize(Game8, OtherGame, secondSource);
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("SAME", 120))));
+        Assert.True(store.ApplySnapshot(OtherPair, FirstDay, 1, Snapshot(Code("SAME", 15))));
+        Assert.True(store.ApplySnapshot(secondSource.Id, FirstDay, 1, Snapshot(Code("SAME", 300))));
+
+        Assert.Equal(2L, ReadScalar("SELECT count(*) FROM codes_game8;"));
+        Assert.Equal(1L, ReadScalar("SELECT count(*) FROM codes_source2;"));
+        Assert.Equal(300, Assert.Single(Assert.Single(store.GetCatalog(secondSource.Id).ActiveCodes).Rewards).Quantity);
+        Assert.True(store.ApplySnapshot(secondSource.Id, AdvanceDay(), 1, Snapshot()));
+        Assert.Equal(2L, ReadScalar("SELECT count(*) FROM codes_game8;"));
+        Assert.Equal(0L, ReadScalar("SELECT count(*) FROM codes_source2;"));
+        Assert.Throws<InvalidDataException>(() => database.Initialize(Game8 with { SourceId = "source2" }));
+    }
+
+    [Fact]
+    public void MigrationMovesExistingCodesAndKeepsLinkedState()
+    {
+        var subscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Subscription;
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
+        var batch = store.GetLatestBatch(Pair)!;
+        ReadScalar(
+            """
+            CREATE TABLE current_codes AS
+            SELECT pair_id, code_key, code, region, rewards, sections, note, declared_expired,
+                   expires_utc, expires_offset_minutes, appearance_batch_id, position FROM codes_game8;
+            DROP TABLE codes_game8;
+            DROP TABLE notification_preferences;
+            ALTER TABLE delivery_queue DROP COLUMN available_utc;
+            DROP INDEX pair_source;
+            ALTER TABLE pairs DROP COLUMN source_id;
+            PRAGMA user_version = 1;
+            """);
+
+        database.Initialize(Game8, OtherGame);
+
+        Assert.Equal(2L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name = 'current_codes';"));
+        Assert.Equal(1L, ReadScalar("SELECT count(*) FROM codes_game8;"));
+        Assert.Equal("ALPHA", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
+        Assert.Equal(batch.Id, store.GetLatestBatch(Pair)?.Id);
+        Assert.Equal(subscription, Assert.Single(store.GetSubscriptions(Chat)));
+        Assert.Equal(batch.Id, Assert.Single(store.GetDueDeliveries(10)).BatchId);
+        Assert.Equal(CheckResult.Succeeded, store.GetLatestCheck(Pair)?.Result);
+        Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
     }
 
     [Fact]
@@ -180,10 +305,10 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.False(store.RecordCheckFailure(Pair, nextDay, 1, retryAt.AddHours(1), "Stale failure"));
 
         var reopenedDatabase = new SqliteDatabase(path);
-        reopenedDatabase.Initialize(Pair, OtherPair);
-        var reopened = new PromoCodeStore(reopenedDatabase, clock);
+        reopenedDatabase.Initialize(Game8, OtherGame);
+        var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(1L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(2L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using PromoCodeBot.Scheduling;
 
 namespace PromoCodeBot.Storage;
 
@@ -13,7 +14,7 @@ public enum CheckResult
 public sealed record CheckCycle(
     DateOnly Date, int Attempt, DateTimeOffset FinishedAt, DateTimeOffset? NextAttemptAt, CheckResult Result, string? Diagnostic);
 
-public sealed partial class PromoCodeStore(SqliteDatabase database, TimeProvider timeProvider)
+public sealed partial class PromoCodeStore(SqliteDatabase database, TimeProvider timeProvider, TimeZoneInfo timeZone)
 {
     public CheckCycle? GetLatestCheck(string pairId)
     {
@@ -25,7 +26,7 @@ public sealed partial class PromoCodeStore(SqliteDatabase database, TimeProvider
     public bool RecordCheckFailure(string pairId, DateOnly cycle, int attempt, DateTimeOffset? nextAttemptAt, string diagnostic)
     {
         ValidateAttempt(attempt);
-        if (attempt == 6 && nextAttemptAt is not null)
+        if (attempt == DailyCheckSchedule.MaxAttempts && nextAttemptAt is not null)
         {
             throw new ArgumentException("The sixth attempt cannot schedule a retry.", nameof(nextAttemptAt));
         }
@@ -75,7 +76,7 @@ public sealed partial class PromoCodeStore(SqliteDatabase database, TimeProvider
     private static void ValidateAttempt(int attempt)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(attempt, 6);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(attempt, DailyCheckSchedule.MaxAttempts);
     }
 
     private static void WriteCheck(SqliteTransaction transaction, string pairId, DateOnly date, int attempt,
@@ -83,6 +84,10 @@ public sealed partial class PromoCodeStore(SqliteDatabase database, TimeProvider
     {
         using var command = transaction.Command(
             """
+            UPDATE checks
+            SET result = 'failed', next_attempt_utc = NULL
+            WHERE pair_id = $pair AND cycle_date < $date AND result = 'retry';
+
             INSERT INTO checks (pair_id, cycle_date, attempt, next_attempt_utc, finished_utc, result, diagnostic)
             VALUES ($pair, $date, $attempt, $next, $now, $result, $diagnostic)
             ON CONFLICT (pair_id, cycle_date) DO UPDATE SET
