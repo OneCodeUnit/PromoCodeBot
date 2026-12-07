@@ -122,6 +122,17 @@ public sealed class Game8PageParserTests
     }
 
     [Fact]
+    public void EarlyRevocationOverridesTheAnnouncedDeadline()
+    {
+        const string revoked = "<p class='a-paragraph'><b>STREAM</b> is no longer redeemable.</p>";
+        var snapshot = parser.Parse(Page(streamNotes: StreamNote + revoked), ArticleUrl);
+        var code = Assert.Single(snapshot.Codes, item => item.Key == "STREAM");
+
+        Assert.True(code.DeclaredExpired);
+        Assert.False(code.IsActiveAt(code.ExpiresAt!.Value.AddHours(-1)));
+    }
+
+    [Fact]
     public void MergesRepeatedRowsAndUsesStreamExpiryForTheSameCode()
     {
         var active = TableHeader + Row("Stream") + Row("STREAM");

@@ -18,7 +18,7 @@ public sealed record PromoCode(
     bool DeclaredExpired)
 {
     public bool IsActiveAt(DateTimeOffset now) =>
-        ExpiresAt is { } deadline ? now < deadline : !DeclaredExpired;
+        !DeclaredExpired && (ExpiresAt is null || now < ExpiresAt);
 }
 
 public sealed record PromoCodeSnapshot(IReadOnlyList<PromoCode> Codes, string? AlternativeCodesNote);
