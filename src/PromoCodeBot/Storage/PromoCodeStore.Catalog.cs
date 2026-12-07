@@ -1,0 +1,170 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using PromoCodeBot.Catalog;
+
+namespace PromoCodeBot.Storage;
+
+public sealed record CatalogView(
+    DateTimeOffset? LastSuccessfulAt,
+    string? AlternativeCodesNote,
+    IReadOnlyList<PromoCode> ActiveCodes,
+    IReadOnlyList<PromoCode> ExpiredLivestreamCodes);
+
+public sealed record BatchView(long Id, DateTimeOffset DetectedAt, IReadOnlyList<PromoCode> ActiveCodes);
+
+public sealed partial class PromoCodeStore
+{
+    private static readonly JsonSerializerOptions StoredJson = new() { IgnoreReadOnlyProperties = true };
+
+    public bool ApplySnapshot(string pairId, DateOnly cycle, int attempt, PromoCodeSnapshot snapshot)
+    {
+        ValidateAttempt(attempt);
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        if (!CanRecordAttempt(ReadLatestCheck(transaction, pairId), cycle, attempt))
+        {
+            return false;
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var previous = ReadCurrentCodes(transaction, pairId)
+            .ToDictionary(entry => entry.Code.Key, StringComparer.OrdinalIgnoreCase);
+        var appeared = snapshot.Codes.Where(code => code.IsActiveAt(now) &&
+            (!previous.TryGetValue(code.Key, out var old) || !old.Code.IsActiveAt(now))).ToArray();
+        var newKeys = appeared.Select(code => code.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var batchId = appeared.Length == 0 ? (long?)null : InsertBatch(transaction, pairId, now, appeared);
+
+        using var delete = transaction.Command("DELETE FROM current_codes WHERE pair_id = $pair;", ("$pair", pairId));
+        delete.ExecuteNonQuery();
+        for (var index = 0; index < snapshot.Codes.Count; index++)
+        {
+            var code = snapshot.Codes[index];
+            var appearanceId = newKeys.Contains(code.Key) ? batchId : previous.GetValueOrDefault(code.Key)?.AppearanceId;
+            InsertCode(transaction, pairId, code, appearanceId, index);
+        }
+
+        if (batchId is { } id)
+        {
+            EnqueueBatch(transaction, pairId, id, now, appeared.Select(code => new DeliveryCode(code.Key, id)).ToArray());
+        }
+
+        using var update = transaction.Command(
+            "UPDATE pairs SET last_success_utc = $now, alternative_codes_note = $note WHERE id = $pair;",
+            ("$now", now.UtcTicks), ("$note", snapshot.AlternativeCodesNote), ("$pair", pairId));
+        update.ExecuteNonQuery();
+        WriteCheck(transaction, pairId, cycle, attempt, now, "succeeded");
+        PruneBatches(transaction, pairId);
+        transaction.Commit();
+        return true;
+    }
+
+    public CatalogView GetCatalog(string pairId)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        var (lastSuccessfulAt, note) = ReadCatalogMetadata(transaction, pairId);
+        var codes = ReadCurrentCodes(transaction, pairId);
+        var now = timeProvider.GetUtcNow();
+        return new CatalogView(lastSuccessfulAt, note,
+            codes.Where(entry => entry.Code.IsActiveAt(now)).Select(entry => entry.Code).ToArray(),
+            codes.Where(entry => entry.Code.Sections.HasFlag(PromoCodeSection.Livestream) && !entry.Code.IsActiveAt(now))
+                .Select(entry => entry.Code).ToArray());
+    }
+
+    public BatchView? GetLatestBatch(string pairId)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        using var command = transaction.Command(
+            "SELECT id, detected_utc FROM batches WHERE pair_id = $pair ORDER BY id DESC LIMIT 1;", ("$pair", pairId));
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+
+        var id = reader.GetInt64(0);
+        var detectedAt = reader.ReadUtc(1);
+        reader.Close();
+        var now = timeProvider.GetUtcNow();
+        var codes = ReadCurrentCodes(transaction, pairId)
+            .Where(entry => entry.AppearanceId == id && entry.Code.IsActiveAt(now)).Select(entry => entry.Code).ToArray();
+        return new BatchView(id, detectedAt, codes);
+    }
+
+    private static (DateTimeOffset? LastSuccessfulAt, string? Note) ReadCatalogMetadata(SqliteTransaction transaction, string pairId)
+    {
+        using var command = transaction.Command(
+            "SELECT last_success_utc, alternative_codes_note FROM pairs WHERE id = $pair;", ("$pair", pairId));
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            throw new ArgumentException($"Unknown pair '{pairId}'.", nameof(pairId));
+        }
+
+        return (reader.IsDBNull(0) ? null : reader.ReadUtc(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+    }
+
+    private static List<CurrentCode> ReadCurrentCodes(SqliteTransaction transaction, string pairId)
+    {
+        using var command = transaction.Command(
+            """
+            SELECT code, code_key, region, rewards, sections, note, declared_expired, expires_utc,
+                   expires_offset_minutes, appearance_batch_id
+            FROM current_codes WHERE pair_id = $pair ORDER BY position;
+            """, ("$pair", pairId));
+        using var reader = command.ExecuteReader();
+        var codes = new List<CurrentCode>();
+        while (reader.Read())
+        {
+            var expiry = reader.IsDBNull(7) ? (DateTimeOffset?)null :
+                reader.ReadUtc(7).ToOffset(TimeSpan.FromMinutes(reader.GetInt32(8)));
+            var rewards = JsonSerializer.Deserialize<PromoCodeReward[]>(reader.GetString(3), StoredJson)!;
+            var code = new PromoCode(reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+                rewards, (PromoCodeSection)reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+                expiry, reader.GetBoolean(6));
+            codes.Add(new CurrentCode(code, reader.IsDBNull(9) ? null : reader.GetInt64(9)));
+        }
+
+        return codes;
+    }
+
+    private static void InsertCode(SqliteTransaction transaction, string pairId, PromoCode code, long? appearanceId, int position)
+    {
+        using var command = transaction.Command(
+            """
+            INSERT INTO current_codes (pair_id, code_key, code, region, rewards, sections, note, declared_expired,
+                                       expires_utc, expires_offset_minutes, appearance_batch_id, position)
+            VALUES ($pair, $key, $code, $region, $rewards, $sections, $note, $expired, $expiry, $offset, $batch, $position);
+            """, ("$pair", pairId), ("$key", code.Key), ("$code", code.Code), ("$region", code.Region),
+            ("$rewards", JsonSerializer.Serialize(code.Rewards, StoredJson)), ("$sections", (int)code.Sections),
+            ("$note", code.Note), ("$expired", code.DeclaredExpired), ("$expiry", code.ExpiresAt?.UtcTicks),
+            ("$offset", code.ExpiresAt is { } expiry ? (int)expiry.Offset.TotalMinutes : null),
+            ("$batch", appearanceId), ("$position", position));
+        command.ExecuteNonQuery();
+    }
+
+    private static long InsertBatch(SqliteTransaction transaction, string pairId, DateTimeOffset now, PromoCode[] codes)
+    {
+        using var command = transaction.Command(
+            """
+            INSERT INTO batches (pair_id, detected_utc, code_keys) VALUES ($pair, $now, $keys) RETURNING id;
+            """, ("$pair", pairId), ("$now", now.UtcTicks), ("$keys", JsonSerializer.Serialize(codes.Select(code => code.Key))));
+        return (long)command.ExecuteScalar()!;
+    }
+
+    private static void PruneBatches(SqliteTransaction transaction, string pairId)
+    {
+        using var command = transaction.Command(
+            """
+            DELETE FROM batches
+            WHERE pair_id = $pair
+                AND id < (SELECT MAX(id) FROM batches WHERE pair_id = $pair)
+                AND NOT EXISTS (SELECT 1 FROM current_codes c WHERE c.pair_id = $pair AND c.appearance_batch_id = batches.id)
+                AND NOT EXISTS (SELECT 1 FROM delivery_queue q WHERE q.pair_id = $pair AND q.batch_id = batches.id);
+            """, ("$pair", pairId));
+        command.ExecuteNonQuery();
+    }
+
+    private sealed record CurrentCode(PromoCode Code, long? AppearanceId);
+}

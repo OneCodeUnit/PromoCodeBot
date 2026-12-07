@@ -1,0 +1,14 @@
+services:
+  bot:
+    image: "${PROMOCODEBOT_IMAGE:?Set PROMOCODEBOT_IMAGE}"
+    environment:
+      Storage__DatabasePath: "${PROMOCODEBOT_DATABASE_PATH:-/app/data/promocodebot.db}"
+      Schedule__CheckTime: "${PROMOCODEBOT_CHECK_TIME:-09:00}"
+      Schedule__TimeZone: "${PROMOCODEBOT_TIME_ZONE:-Europe/Moscow}"
+      Telegram__Token: "${TELEGRAM_BOT_TOKEN:-}"
+    volumes:
+      - data:/app/data
+
+volumes:
+  data:
+    name: promocodebot-data

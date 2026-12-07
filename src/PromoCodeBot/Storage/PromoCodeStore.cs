@@ -1,0 +1,99 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+
+namespace PromoCodeBot.Storage;
+
+public enum CheckResult
+{
+    Retry,
+    Failed,
+    Succeeded
+}
+
+public sealed record CheckCycle(
+    DateOnly Date, int Attempt, DateTimeOffset FinishedAt, DateTimeOffset? NextAttemptAt, CheckResult Result, string? Diagnostic);
+
+public sealed partial class PromoCodeStore(SqliteDatabase database, TimeProvider timeProvider)
+{
+    public CheckCycle? GetLatestCheck(string pairId)
+    {
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        return ReadLatestCheck(transaction, pairId);
+    }
+
+    public bool RecordCheckFailure(string pairId, DateOnly cycle, int attempt, DateTimeOffset? nextAttemptAt, string diagnostic)
+    {
+        ValidateAttempt(attempt);
+        if (attempt == 6 && nextAttemptAt is not null)
+        {
+            throw new ArgumentException("The sixth attempt cannot schedule a retry.", nameof(nextAttemptAt));
+        }
+
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        if (!CanRecordAttempt(ReadLatestCheck(transaction, pairId), cycle, attempt))
+        {
+            return false;
+        }
+
+        WriteCheck(transaction, pairId, cycle, attempt, timeProvider.GetUtcNow(),
+            nextAttemptAt is null ? "failed" : "retry", nextAttemptAt, diagnostic);
+        transaction.Commit();
+        return true;
+    }
+
+    private static CheckCycle? ReadLatestCheck(SqliteTransaction transaction, string pairId)
+    {
+        using var command = transaction.Command(
+            """
+            SELECT cycle_date, attempt, finished_utc, next_attempt_utc, result, diagnostic
+            FROM checks WHERE pair_id = $pair ORDER BY cycle_date DESC LIMIT 1;
+            """, ("$pair", pairId));
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+
+        var result = reader.GetString(4) switch
+        {
+            "retry" => CheckResult.Retry,
+            "failed" => CheckResult.Failed,
+            "succeeded" => CheckResult.Succeeded,
+            var value => throw new InvalidDataException($"Unknown check result '{value}'.")
+        };
+        return new CheckCycle(DateOnly.ParseExact(reader.GetString(0), "yyyy-MM-dd", CultureInfo.InvariantCulture),
+            reader.GetInt32(1), reader.ReadUtc(2), reader.IsDBNull(3) ? null : reader.ReadUtc(3), result,
+            reader.IsDBNull(5) ? null : reader.GetString(5));
+    }
+
+    private static bool CanRecordAttempt(CheckCycle? latest, DateOnly cycle, int attempt) =>
+        latest is null || latest.Date < cycle ||
+        (latest.Date == cycle && latest.Result == CheckResult.Retry && latest.Attempt < attempt);
+
+    private static void ValidateAttempt(int attempt)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(attempt, 6);
+    }
+
+    private static void WriteCheck(SqliteTransaction transaction, string pairId, DateOnly date, int attempt,
+        DateTimeOffset now, string result, DateTimeOffset? nextAttemptAt = null, string? diagnostic = null)
+    {
+        using var command = transaction.Command(
+            """
+            INSERT INTO checks (pair_id, cycle_date, attempt, next_attempt_utc, finished_utc, result, diagnostic)
+            VALUES ($pair, $date, $attempt, $next, $now, $result, $diagnostic)
+            ON CONFLICT (pair_id, cycle_date) DO UPDATE SET
+                attempt = excluded.attempt,
+                next_attempt_utc = excluded.next_attempt_utc,
+                finished_utc = excluded.finished_utc,
+                result = excluded.result,
+                diagnostic = excluded.diagnostic;
+            """, ("$pair", pairId), ("$date", date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+            ("$attempt", attempt), ("$next", nextAttemptAt?.UtcTicks), ("$now", now.UtcTicks),
+            ("$result", result), ("$diagnostic", diagnostic));
+        command.ExecuteNonQuery();
+    }
+}
