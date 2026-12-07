@@ -72,16 +72,19 @@ public sealed partial class PromoCodeStore
                 .Select(entry => entry.Code).ToArray());
     }
 
-    public BatchView? GetLatestBatch(string pairId)
+    public BatchView? GetLatestBatch(string pairId) => GetNewCodes(pairId).Batch;
+
+    public (DateTimeOffset? LastSuccessfulAt, BatchView? Batch) GetNewCodes(string pairId)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
+        var (lastSuccessfulAt, _) = ReadCatalogMetadata(transaction, pairId);
         using var command = transaction.Command(
             "SELECT id, detected_utc FROM batches WHERE pair_id = $pair ORDER BY id DESC LIMIT 1;", ("$pair", pairId));
         using var reader = command.ExecuteReader();
         if (!reader.Read())
         {
-            return null;
+            return (lastSuccessfulAt, null);
         }
 
         var id = reader.GetInt64(0);
@@ -90,7 +93,7 @@ public sealed partial class PromoCodeStore
         var now = timeProvider.GetUtcNow();
         var codes = ReadCurrentCodes(transaction, pairId, SqliteDatabase.CodesTable(transaction, pairId))
             .Where(entry => entry.AppearanceId == id && entry.Code.IsActiveAt(now)).Select(entry => entry.Code).ToArray();
-        return new BatchView(id, detectedAt, codes);
+        return (lastSuccessfulAt, new BatchView(id, detectedAt, codes));
     }
 
     private static (DateTimeOffset? LastSuccessfulAt, string? Note) ReadCatalogMetadata(SqliteTransaction transaction, string pairId)

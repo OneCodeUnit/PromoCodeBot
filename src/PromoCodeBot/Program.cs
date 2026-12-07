@@ -4,6 +4,8 @@ using PromoCodeBot.Catalog;
 using PromoCodeBot.Game8;
 using PromoCodeBot.Scheduling;
 using PromoCodeBot.Storage;
+using PromoCodeBot.Telegram;
+using Telegram.Bot;
 
 var builder = Host.CreateApplicationBuilder(args);
 var checkTime = TimeOnly.ParseExact(builder.Configuration["Schedule:CheckTime"] ?? "09:00", "HH:mm", CultureInfo.InvariantCulture);
@@ -21,6 +23,16 @@ builder.Services.AddHttpClient<Game8PageClient>(client => client.Timeout = TimeS
 builder.Services.AddSingleton<Game8PageParser>();
 builder.Services.AddSingleton<ScheduledGame8Check>();
 builder.Services.AddHostedService<Worker>();
+
+if (builder.Configuration["Telegram:Token"] is { } token && !string.IsNullOrWhiteSpace(token))
+{
+    builder.Services.AddHttpClient("Telegram", client => client.Timeout = TimeSpan.FromSeconds(110)).RemoveAllLoggers();
+    builder.Services.AddSingleton<ITelegramBotClient>(services => new TelegramBotClient(
+        token.Trim(), services.GetRequiredService<IHttpClientFactory>().CreateClient("Telegram")));
+    builder.Services.AddSingleton<TelegramMessages>();
+    builder.Services.AddSingleton<TelegramUpdateHandler>();
+    builder.Services.AddHostedService<TelegramWorker>();
+}
 
 using var host = builder.Build();
 host.Services.GetRequiredService<SqliteDatabase>().Initialize(timeZone, host.Services.GetServices<PromoCodePair>().ToArray());
