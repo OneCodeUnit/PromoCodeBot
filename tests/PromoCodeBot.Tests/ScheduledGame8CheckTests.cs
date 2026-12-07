@@ -144,6 +144,37 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         Assert.Equal(expected, schedule.Next(Pair.Id, latest, dueAt));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OversizedPagePreservesCatalogAndSchedulesRetry(bool withContentLength)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token);
+        var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
+        using var client = new HttpClient(handler);
+        var check = CreateCheck(client, store);
+        clock.Now = await check.RunIfDueAsync(token);
+        var previous = store.GetCatalog(Pair.Id);
+
+        handler.Response = () =>
+        {
+            var response = Reply(HttpStatusCode.OK, html.PadRight(Game8PageClient.MaxHtmlBytes + 1));
+            if (!withContentLength)
+            {
+                response.Content.Headers.ContentLength = null;
+            }
+
+            return response;
+        };
+
+        Assert.Equal(clock.Now.AddHours(1), await check.RunIfDueAsync(token));
+        Assert.Equal(CheckResult.Retry, store.GetLatestCheck(Pair.Id)?.Result);
+        var catalog = store.GetCatalog(Pair.Id);
+        Assert.Equal(previous.LastSuccessfulAt, catalog.LastSuccessfulAt);
+        Assert.Equal(previous.ActiveCodes.Select(code => code.Key), catalog.ActiveCodes.Select(code => code.Key));
+    }
+
     [Fact]
     public async Task RestartResumesHourlyRetryAndPartialHtmlPreservesTheLastSuccess()
     {

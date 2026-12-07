@@ -5,9 +5,13 @@ namespace PromoCodeBot.Game8;
 
 public sealed class Game8PageClient(HttpClient httpClient)
 {
+    internal const int MaxHtmlBytes = 4 * 1024 * 1024;
+
     public async Task<string> GetHtmlAsync(PromoCodePair pair, CancellationToken cancellationToken)
     {
-        using var response = await httpClient.GetAsync(pair.SourceUrl, cancellationToken);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(httpClient.Timeout);
+        using var response = await httpClient.GetAsync(pair.SourceUrl, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
 
         if (response.StatusCode != HttpStatusCode.OK)
         {
@@ -25,7 +29,8 @@ public sealed class Game8PageClient(HttpClient httpClient)
         string html;
         try
         {
-            html = await response.Content.ReadAsStringAsync(cancellationToken);
+            await response.Content.LoadIntoBufferAsync(MaxHtmlBytes, timeout.Token);
+            html = await response.Content.ReadAsStringAsync(timeout.Token);
         }
         catch (InvalidOperationException exception)
         {
