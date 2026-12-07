@@ -14,7 +14,8 @@ public enum CheckResult
 public sealed record CheckCycle(
     DateOnly Date, int Attempt, DateTimeOffset FinishedAt, DateTimeOffset? NextAttemptAt, CheckResult Result, string? Diagnostic);
 
-public sealed partial class PromoCodeStore(SqliteDatabase database, TimeProvider timeProvider, TimeZoneInfo timeZone)
+public sealed partial class PromoCodeStore(
+    SqliteDatabase database, TimeProvider timeProvider, TimeZoneInfo timeZone, ILogger<PromoCodeStore>? logger = null)
 {
     public CheckCycle? GetLatestCheck(string pairId)
     {
@@ -35,12 +36,17 @@ public sealed partial class PromoCodeStore(SqliteDatabase database, TimeProvider
         using var transaction = connection.BeginTransaction(deferred: false);
         if (!CanRecordAttempt(ReadLatestCheck(transaction, pairId), cycle, attempt))
         {
+            logger?.LogInformation("SQLite ignored an obsolete check failure for {PairId}, cycle {CycleDate}, attempt {Attempt}.",
+                pairId, cycle, attempt);
             return false;
         }
 
-        WriteCheck(transaction, pairId, cycle, attempt, timeProvider.GetUtcNow(),
-            nextAttemptAt is null ? "failed" : "retry", nextAttemptAt, diagnostic);
+        var result = nextAttemptAt is null ? "failed" : "retry";
+        WriteCheck(transaction, pairId, cycle, attempt, timeProvider.GetUtcNow(), result, nextAttemptAt, diagnostic);
         transaction.Commit();
+        logger?.LogInformation(
+            "SQLite recorded {Result} for {PairId}, cycle {CycleDate}, attempt {Attempt}. Next attempt (UTC): {NextAttemptAt:O}. Existing catalog retained.",
+            result, pairId, cycle, attempt, nextAttemptAt);
         return true;
     }
 

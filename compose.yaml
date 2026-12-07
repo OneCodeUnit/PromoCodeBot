@@ -4,6 +4,7 @@ services:
     restart: unless-stopped
     environment:
       Storage__DatabasePath: "${PROMOCODEBOT_DATABASE_PATH:-/app/data/promocodebot.db}"
+      Logging__FilePath: "${PROMOCODEBOT_LOG_PATH:-/app/data/logs/promocodebot.log}"
       Schedule__CheckTime: "${PROMOCODEBOT_CHECK_TIME:-09:00}"
       Schedule__TimeZone: "${PROMOCODEBOT_TIME_ZONE:-Europe/Moscow}"
       Telegram__Token: "${TELEGRAM_BOT_TOKEN:-}"

@@ -24,9 +24,13 @@ public sealed class ScheduledGame8Check(
 
         PromoCodeSnapshot? snapshot = null;
         string? failure = null;
+        var stage = "request";
+        logger.LogInformation("Requesting promo codes for {PairId} from {SourceUrl}, cycle {CycleDate}, attempt {Attempt}.",
+            pair.Id, pair.SourceUrl, check.Date, check.Attempt);
         try
         {
             var html = await client.GetHtmlAsync(pair, stoppingToken);
+            stage = "parse";
             snapshot = parser.Parse(html, pair.SourceUrl);
         }
         catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
@@ -43,15 +47,16 @@ public sealed class ScheduledGame8Check(
         check = schedule.CoalesceAtCompletion(pair.Id, check, finishedAt);
         if (snapshot is not null)
         {
+            logger.LogInformation("Received and parsed promo codes for {PairId}, cycle {CycleDate}, attempt {Attempt}: {CodeCount} codes.",
+                pair.Id, check.Date, check.Attempt, snapshot.Codes.Count);
             store.ApplySnapshot(pair.Id, check.Date, check.Attempt, snapshot);
-            logger.LogInformation("Checked {PairId} for {CycleDate} on attempt {Attempt}.", pair.Id, check.Date, check.Attempt);
         }
         else
         {
             var retryAt = check.Attempt < DailyCheckSchedule.MaxAttempts ? finishedAt.AddHours(1) : (DateTimeOffset?)null;
+            logger.LogWarning("Promo code check for {PairId}, cycle {CycleDate}, attempt {Attempt} failed during {Stage}: {Reason}",
+                pair.Id, check.Date, check.Attempt, stage, failure);
             store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!);
-            logger.LogWarning("Check of {PairId} for {CycleDate} failed on attempt {Attempt}: {Reason}",
-                pair.Id, check.Date, check.Attempt, failure);
         }
 
         return schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;

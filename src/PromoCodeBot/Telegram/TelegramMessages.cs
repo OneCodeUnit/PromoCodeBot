@@ -8,7 +8,7 @@ namespace PromoCodeBot.Telegram;
 
 internal readonly record struct ChatTarget(long Id, int? MessageId, CancellationToken Token);
 
-internal sealed class TelegramMessages(ITelegramBotClient bot)
+internal sealed class TelegramMessages(ITelegramBotClient bot, ILogger<TelegramMessages>? logger = null)
 {
     private static readonly LinkPreviewOptions DisabledPreview = new() { IsDisabled = true };
     private static readonly InlineKeyboardMarkup EmptyKeyboard = new(Array.Empty<InlineKeyboardButton[]>());
@@ -35,7 +35,8 @@ internal sealed class TelegramMessages(ITelegramBotClient bot)
         }
     }
 
-    public async Task ShowCatalogCardsAsync(ChatTarget target, IReadOnlyList<string> cards, InlineKeyboardMarkup keyboard)
+    public async Task ShowCatalogCardsAsync(
+        ChatTarget target, string pairId, string command, IReadOnlyList<string> cards, InlineKeyboardMarkup keyboard)
     {
         var firstUnsent = 0;
         if (target.MessageId is not null)
@@ -45,6 +46,9 @@ internal sealed class TelegramMessages(ITelegramBotClient bot)
                 return;
             }
 
+            logger?.LogInformation(
+                "Telegram updated promo code card {Part}/{PartCount} for {PairId} (/{Command}) in chat {ChatId}.",
+                1, cards.Count, pairId, command, target.Id);
             firstUnsent = 1;
         }
 
@@ -52,6 +56,9 @@ internal sealed class TelegramMessages(ITelegramBotClient bot)
         {
             var markup = index == cards.Count - 1 ? keyboard : null;
             await MenuAsync(target with { MessageId = null }, cards[index], markup);
+            logger?.LogInformation(
+                "Telegram sent promo code card {Part}/{PartCount} for {PairId} (/{Command}) to chat {ChatId}.",
+                index + 1, cards.Count, pairId, command, target.Id);
         }
     }
 

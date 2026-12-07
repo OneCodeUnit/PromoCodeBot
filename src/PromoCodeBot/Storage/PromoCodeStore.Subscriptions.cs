@@ -182,7 +182,7 @@ public sealed partial class PromoCodeStore
         command.ExecuteNonQuery();
     }
 
-    private void EnqueueBatch(
+    private int EnqueueBatch(
         SqliteTransaction transaction, string pairId, long id, DateTimeOffset now, DeliveryCode[] codes)
     {
         var dueByHour = Enumerable.Range(0, 24).Select(hour => NotificationDueAt(now, hour).UtcTicks);
@@ -197,7 +197,7 @@ public sealed partial class PromoCodeStore
             ORDER BY s.id;
             """, ("$batch", id), ("$codes", JsonSerializer.Serialize(codes, StoredJson)),
             ("$pair", pairId), ("$due", JsonSerializer.Serialize(dueByHour)), ("$now", now.UtcTicks));
-        insert.ExecuteNonQuery();
+        return insert.ExecuteNonQuery();
     }
 
     private DateTimeOffset NotificationDueAt(DateTimeOffset now, int? localHour) =>

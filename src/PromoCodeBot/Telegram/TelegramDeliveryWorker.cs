@@ -97,13 +97,16 @@ internal sealed class TelegramDeliveryWorker(
         {
             await messages.SendTextAsync(part.Subscription.ChatId, TelegramCards.FilterSavedLinks(pair, part.Html), token);
             var sentAt = RecordAttempt();
+            logger.LogInformation("Telegram sent promo code notification {PlanId}, part {Part}/{PartCount}, for {PairId} to chat {ChatId}.",
+                part.PlanId, part.Index + 1, part.Count, pair.Id, part.Subscription.ChatId);
             store.CompleteDeliveryPart(part, sentAt + ChatInterval);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode == 403)
         {
             RecordAttempt();
             store.BlockDeliveries(part.Subscription.ChatId);
-            logger.LogInformation("Telegram refused deliveries for a chat. Pending notifications were cancelled.");
+            logger.LogWarning("Telegram refused promo code notification {PlanId} for {PairId} to chat {ChatId} (403). Pending notifications cancelled.",
+                part.PlanId, pair.Id, part.Subscription.ChatId);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode is 429 or 401)
         {
@@ -111,21 +114,25 @@ internal sealed class TelegramDeliveryWorker(
             var seconds = exception.ErrorCode == 429 ? Math.Max(1, exception.Parameters?.RetryAfter ?? 30) : 60;
             var retryAt = attemptedAt.AddSeconds(seconds);
             store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval, global: true);
-            logger.LogWarning("Telegram delivery was deferred with API status {Status}.", exception.ErrorCode);
+            logger.LogWarning("Telegram deferred promo code notification {PlanId} for {PairId} to chat {ChatId} until {RetryAt:O} (API status {Status}).",
+                part.PlanId, pair.Id, part.Subscription.ChatId, retryAt, exception.ErrorCode);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode is >= 400 and < 500)
         {
             var attemptedAt = RecordAttempt();
             store.CancelDeliveryPlan(part, attemptedAt + ChatInterval);
-            logger.LogWarning("Telegram delivery was cancelled with API status {Status}.", exception.ErrorCode);
+            logger.LogWarning("Telegram cancelled promo code notification {PlanId} for {PairId} to chat {ChatId} (API status {Status}).",
+                part.PlanId, pair.Id, part.Subscription.ChatId, exception.ErrorCode);
         }
         catch (Exception exception) when (!token.IsCancellationRequested &&
             exception is ApiRequestException or RequestException or HttpRequestException or OperationCanceledException)
         {
             var attemptedAt = RecordAttempt();
             var seconds = Math.Min(300, 5 * (1 << Math.Min(part.Failures, 6)));
-            store.RetryDeliveryPart(part, attemptedAt.AddSeconds(seconds), attemptedAt + ChatInterval);
-            logger.LogWarning("Telegram delivery will be retried after {ErrorType}.", exception.GetType().Name);
+            var retryAt = attemptedAt.AddSeconds(seconds);
+            store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval);
+            logger.LogWarning("Telegram promo code notification {PlanId} for {PairId} to chat {ChatId} will retry at {RetryAt:O} after {ErrorType}.",
+                part.PlanId, pair.Id, part.Subscription.ChatId, retryAt, exception.GetType().Name);
         }
 
         return timeProvider.GetUtcNow();

@@ -14,7 +14,8 @@ internal sealed class TelegramUpdateHandler(
     TelegramMessages messages,
     PromoCodeStore store,
     IEnumerable<PromoCodePair> configuredPairs,
-    TimeZoneInfo timeZone)
+    TimeZoneInfo timeZone,
+    ILogger<TelegramUpdateHandler>? logger = null)
 {
     private readonly Dictionary<string, PromoCodePair> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
 
@@ -30,12 +31,22 @@ internal sealed class TelegramUpdateHandler(
                 return;
             }
 
+            var fields = callback.Data.Split(':');
+            var action = fields[0] switch
+            {
+                "start" or "menu" or "subscribe" or "subscribe-list" or "subscriptions" or "unsubscribe" or
+                "codes" or "new" or "notifications" or "hour" or "game" or "pair" or "signup" or "signup-list" or
+                "confirm" or "format" or "set" or "delete" or "delete-list" or "confirm-delete" => fields[0],
+                _ => "unknown"
+            };
+            logger?.LogInformation("Telegram menu action {Action} in chat {ChatId}.", action, origin.Chat.Id);
             await bot.AnswerCallbackQuery(callback.Id, cancellationToken: cancellationToken);
-            await HandleActionAsync(new ChatTarget(origin.Chat.Id, origin.MessageId, cancellationToken), callback.Data.Split(':'));
+            await HandleActionAsync(new ChatTarget(origin.Chat.Id, origin.MessageId, cancellationToken), fields);
         }
         else if (update.Message is { Chat.Type: ChatType.Private, Text: { } text } message &&
             ReadCommand(text, botUsername) is { } command)
         {
+            logger?.LogInformation("Telegram command /{Command} in chat {ChatId}.", command, message.Chat.Id);
             await HandleActionAsync(new ChatTarget(message.Chat.Id, null, cancellationToken), [command]);
         }
     }
@@ -220,7 +231,7 @@ internal sealed class TelegramUpdateHandler(
             }
 
             var heading = $"{name} — все коды\nПоследняя успешная проверка {LocalDate(checkedAt)}";
-            return messages.ShowCatalogCardsAsync(target, TelegramCards.Render(heading, pair, format,
+            return messages.ShowCatalogCardsAsync(target, pair.Id, action, TelegramCards.Render(heading, pair, format,
                 catalog.ActiveCodes, catalog.ExpiredLivestreamCodes, catalog.AlternativeCodesNote), WithBack(back));
         }
 
@@ -242,7 +253,7 @@ internal sealed class TelegramUpdateHandler(
         return batch.ActiveCodes.Count == 0
             ? messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nПодборка от {TelegramCards.Escape(detected)} утратила актуальность.\n" +
                 $"Последняя успешная проверка {TelegramCards.Escape(checkDate)}", WithBack(back))
-            : messages.ShowCatalogCardsAsync(target, TelegramCards.Render(
+            : messages.ShowCatalogCardsAsync(target, pair.Id, action, TelegramCards.Render(
                 $"{name} — подборка от {detected}\nПоследняя успешная проверка {checkDate}", pair, format, batch.ActiveCodes), WithBack(back));
     }
 

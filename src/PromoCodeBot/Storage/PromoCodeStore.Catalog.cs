@@ -23,6 +23,8 @@ public sealed partial class PromoCodeStore
         using var transaction = connection.BeginTransaction(deferred: false);
         if (!CanRecordAttempt(ReadLatestCheck(transaction, pairId), cycle, attempt))
         {
+            logger?.LogInformation("SQLite ignored an obsolete snapshot for {PairId}, cycle {CycleDate}, attempt {Attempt}.",
+                pairId, cycle, attempt);
             return false;
         }
 
@@ -36,7 +38,7 @@ public sealed partial class PromoCodeStore
         var batchId = appeared.Length == 0 ? (long?)null : InsertBatch(transaction, pairId, now, appeared);
 
         using var delete = transaction.Command($"DELETE FROM {table} WHERE pair_id = $pair;", ("$pair", pairId));
-        delete.ExecuteNonQuery();
+        var replacedRows = delete.ExecuteNonQuery();
         for (var index = 0; index < snapshot.Codes.Count; index++)
         {
             var code = snapshot.Codes[index];
@@ -44,10 +46,9 @@ public sealed partial class PromoCodeStore
             InsertCode(transaction, pairId, table, code, appearanceId, index);
         }
 
-        if (batchId is { } id)
-        {
-            EnqueueBatch(transaction, pairId, id, now, appeared.Select(code => new DeliveryCode(code.Key, id)).ToArray());
-        }
+        var queued = batchId is { } id
+            ? EnqueueBatch(transaction, pairId, id, now, appeared.Select(code => new DeliveryCode(code.Key, id)).ToArray())
+            : 0;
 
         using var update = transaction.Command(
             "UPDATE pairs SET last_success_utc = $now, alternative_codes_note = $note WHERE id = $pair;",
@@ -56,6 +57,10 @@ public sealed partial class PromoCodeStore
         WriteCheck(transaction, pairId, cycle, attempt, now, "succeeded");
         PruneBatches(transaction, pairId, table);
         transaction.Commit();
+        logger?.LogInformation(
+            "SQLite saved the snapshot for {PairId} in {Table}, cycle {CycleDate}, attempt {Attempt}. " +
+            "Replaced {PreviousCount} rows with {CodeCount}; {NewActiveCount} newly available codes, batch {BatchId}, {QueuedCount} notifications queued.",
+            pairId, table, cycle, attempt, replacedRows, snapshot.Codes.Count, appeared.Length, batchId, queued);
         if (batchId is not null)
         {
             SignalDeliveryChange();

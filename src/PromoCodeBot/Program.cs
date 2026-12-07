@@ -5,6 +5,7 @@ using PromoCodeBot.Game8;
 using PromoCodeBot.Scheduling;
 using PromoCodeBot.Storage;
 using PromoCodeBot.Telegram;
+using Serilog;
 using Telegram.Bot;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -12,6 +13,16 @@ var config = builder.Configuration;
 var checkTime = TimeOnly.ParseExact(config["Schedule:CheckTime"] ?? config["PROMOCODEBOT_CHECK_TIME"] ?? "09:00",
     "HH:mm", CultureInfo.InvariantCulture);
 var timeZone = TimeZoneInfo.FindSystemTimeZoneById(config["Schedule:TimeZone"] ?? config["PROMOCODEBOT_TIME_ZONE"] ?? "Europe/Moscow");
+
+if (config["Logging:FilePath"] is { } logPath && !string.IsNullOrWhiteSpace(logPath))
+{
+    builder.Logging.AddSerilog(new LoggerConfiguration()
+        .MinimumLevel.Verbose()
+        .WriteTo.File(logPath, rollingInterval: RollingInterval.Day, fileSizeLimitBytes: 10 * 1024 * 1024,
+            rollOnFileSizeLimit: true, retainedFileCountLimit: 14,
+            outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext} {Message:lj}{NewLine}{Exception}")
+        .CreateLogger(), dispose: true);
+}
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(timeZone);
