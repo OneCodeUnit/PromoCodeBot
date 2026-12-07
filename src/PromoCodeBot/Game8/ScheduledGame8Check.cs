@@ -16,7 +16,7 @@ public sealed class ScheduledGame8Check(
     public async Task<DateTimeOffset> RunIfDueAsync(CancellationToken stoppingToken)
     {
         var now = timeProvider.GetUtcNow();
-        var check = schedule.Next(store.GetLatestCheck(pair.Id), now);
+        var check = schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), now);
         if (check.DueAt > now)
         {
             return check.DueAt;
@@ -40,7 +40,7 @@ public sealed class ScheduledGame8Check(
 
         stoppingToken.ThrowIfCancellationRequested();
         var finishedAt = timeProvider.GetUtcNow();
-        check = schedule.CoalesceAtCompletion(check, finishedAt);
+        check = schedule.CoalesceAtCompletion(pair.Id, check, finishedAt);
         if (snapshot is not null)
         {
             store.ApplySnapshot(pair.Id, check.Date, check.Attempt, snapshot);
@@ -54,6 +54,6 @@ public sealed class ScheduledGame8Check(
                 pair.Id, check.Date, check.Attempt, failure);
         }
 
-        return schedule.Next(store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;
+        return schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;
     }
 }

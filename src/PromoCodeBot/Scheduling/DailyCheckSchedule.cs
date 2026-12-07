@@ -1,28 +1,42 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using PromoCodeBot.Storage;
 
 namespace PromoCodeBot.Scheduling;
 
 public sealed record ScheduledCheck(DateOnly Date, int Attempt, DateTimeOffset DueAt);
 
-public sealed class DailyCheckSchedule(TimeOnly checkTime, TimeZoneInfo timeZone)
+public sealed class DailyCheckSchedule(TimeOnly checkTime, TimeZoneInfo timeZone, Func<string, DateOnly, TimeSpan> offsetForDate)
 {
     public const int MaxAttempts = 6;
+    private const int MaxOffsetSeconds = 60 * 60;
 
-    public ScheduledCheck Next(CheckCycle? latest, DateTimeOffset now)
+    public static DailyCheckSchedule WithJitter(TimeOnly checkTime, TimeZoneInfo timeZone, byte[] seed) =>
+        new(checkTime, timeZone, (pairId, date) =>
+        {
+            var input = Encoding.UTF8.GetBytes(FormattableString.Invariant($"{date.DayNumber}:{pairId}"));
+            var hash = HMACSHA256.HashData(seed, input);
+            var offset = (int)(BinaryPrimitives.ReadUInt64LittleEndian(hash) % (2 * MaxOffsetSeconds + 1)) - MaxOffsetSeconds;
+            return TimeSpan.FromSeconds(offset);
+        });
+
+    public ScheduledCheck Next(string pairId, CheckCycle? latest, DateTimeOffset now)
     {
+        var dueDate = LatestDueDate(pairId, now);
         if (latest is null)
         {
-            return new ScheduledCheck(DailyTime.LocalDate(now, timeZone), 1, now);
+            var today = DailyTime.LocalDate(now, timeZone);
+            return new ScheduledCheck(dueDate > today ? dueDate : today, 1, now);
         }
 
-        var dueDate = LatestDueDate(now);
         if (dueDate > latest.Date)
         {
             return new ScheduledCheck(dueDate, 1, now);
         }
 
         var nextDate = latest.Date.AddDays(1);
-        var nextDaily = DailyTime.On(nextDate, checkTime, timeZone);
+        var nextDaily = PlanTime(pairId, nextDate);
         if (latest.Result == CheckResult.Retry && latest.NextAttemptAt is { } retry && retry < nextDaily)
         {
             return new ScheduledCheck(latest.Date, latest.Attempt + 1, retry);
@@ -31,15 +45,24 @@ public sealed class DailyCheckSchedule(TimeOnly checkTime, TimeZoneInfo timeZone
         return new ScheduledCheck(nextDate, 1, nextDaily);
     }
 
-    public ScheduledCheck CoalesceAtCompletion(ScheduledCheck running, DateTimeOffset finishedAt)
+    public ScheduledCheck CoalesceAtCompletion(string pairId, ScheduledCheck running, DateTimeOffset finishedAt)
     {
-        var dueDate = LatestDueDate(finishedAt);
+        var dueDate = LatestDueDate(pairId, finishedAt);
         return dueDate > running.Date ? new ScheduledCheck(dueDate, 1, running.DueAt) : running;
     }
 
-    private DateOnly LatestDueDate(DateTimeOffset now)
+    private DateOnly LatestDueDate(string pairId, DateTimeOffset now)
     {
-        var today = DailyTime.LocalDate(now, timeZone);
-        return DailyTime.On(today, checkTime, timeZone) <= now ? today : today.AddDays(-1);
+        // A daily cycle can start on either side of its calendar date when its slot crosses midnight.
+        var date = DailyTime.LocalDate(now, timeZone).AddDays(1);
+        while (PlanTime(pairId, date) > now)
+        {
+            date = date.AddDays(-1);
+        }
+
+        return date;
     }
+
+    private DateTimeOffset PlanTime(string pairId, DateOnly date) =>
+        DailyTime.On(date, checkTime, timeZone) + offsetForDate(pairId, date);
 }

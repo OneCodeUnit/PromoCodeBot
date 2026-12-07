@@ -63,6 +63,14 @@ public sealed class SqliteDatabase(string databasePath)
         transaction.Commit();
     }
 
+    public byte[] ReadScheduleSeed()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT jitter_seed FROM schedule_settings WHERE id = 1;";
+        return (byte[])command.ExecuteScalar()!;
+    }
+
     private static void RoundLegacyDeliveryTimes(SqliteTransaction transaction, TimeZoneInfo timeZone)
     {
         using var select = transaction.Command(
@@ -271,6 +279,13 @@ public sealed class SqliteDatabase(string databasePath)
             WHERE state = 'pending' AND hourly = 1 AND retry_after_utc IS NULL;
         CREATE INDEX delivery_immediate_due ON delivery_queue (COALESCE(retry_after_utc, available_utc), id)
             WHERE state = 'pending' AND (hourly = 0 OR retry_after_utc IS NOT NULL);
+        """,
+        """
+        CREATE TABLE schedule_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            jitter_seed BLOB NOT NULL CHECK (length(jitter_seed) = 32)
+        );
+        INSERT INTO schedule_settings (id, jitter_seed) VALUES (1, randomblob(32));
         """
     ];
 }

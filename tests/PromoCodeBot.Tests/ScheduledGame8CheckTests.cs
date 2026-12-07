@@ -13,7 +13,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
 {
     private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
-    private static readonly DailyCheckSchedule Schedule = new(new TimeOnly(9, 0), Moscow);
+    private static readonly DailyCheckSchedule Schedule = new(new TimeOnly(9, 0), Moscow, (_, _) => TimeSpan.Zero);
     private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-schedule-{Guid.NewGuid():N}", "bot.db");
     private readonly TestClock clock = new(Utc(7, 5));
     private readonly PromoCodeStore store;
@@ -82,13 +82,66 @@ public sealed class ScheduledGame8CheckTests : IDisposable
     {
         var month = transitionDay == 29 ? 3 : 10;
         var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
-        var schedule = new DailyCheckSchedule(new TimeOnly(2, 30), zone);
+        var schedule = new DailyCheckSchedule(new TimeOnly(2, 30), zone, (_, _) => TimeSpan.Zero);
         var previous = new DateTimeOffset(2026, month, previousDay, 5, 0, 0, TimeSpan.Zero);
         var last = new CheckCycle(DateOnly.FromDateTime(previous.UtcDateTime), 1, previous, null, CheckResult.Succeeded, null);
 
-        var next = schedule.Next(last, previous);
+        var next = schedule.Next(Pair.Id, last, previous);
 
         Assert.Equal(new DateTimeOffset(2026, month, transitionDay, hour, minute, 0, TimeSpan.Zero), next.DueAt);
+    }
+
+    [Fact]
+    public void JitterUsesBothSidesOfTheConfiguredTime()
+    {
+        var schedule = DailyCheckSchedule.WithJitter(new TimeOnly(9, 0), Moscow, new byte[32]);
+        var offsets = Enumerable.Range(1, 20).Select(day =>
+        {
+            var finished = Utc(day, 8);
+            var date = new DateOnly(2026, 12, day);
+            var completed = new CheckCycle(date, 1, finished, null, CheckResult.Succeeded, null);
+            var due = schedule.Next(Pair.Id, completed, finished);
+            Assert.Equal(date.AddDays(1), due.Date);
+            return due.DueAt - Utc(day + 1, 6);
+        }).ToArray();
+
+        Assert.All(offsets, offset => Assert.InRange(offset, TimeSpan.FromHours(-1), TimeSpan.FromHours(1)));
+        Assert.Contains(offsets, offset => offset < TimeSpan.Zero);
+        Assert.Contains(offsets, offset => offset > TimeSpan.Zero);
+    }
+
+    [Fact]
+    public void ReopeningTheSameDatabaseKeepsTheNextJitteredSlot()
+    {
+        var database = new SqliteDatabase(path);
+        Assert.True(store.ApplySnapshot(Pair.Id, new DateOnly(2026, 12, 7), 1, new PromoCodeSnapshot([], null)));
+        var seed = database.ReadScheduleSeed();
+        var first = DailyCheckSchedule.WithJitter(new TimeOnly(9, 0), Moscow, seed);
+        var next = first.Next(Pair.Id, store.GetLatestCheck(Pair.Id), clock.Now);
+
+        var reopenedStore = OpenStore();
+        var reopenedDatabase = new SqliteDatabase(path);
+        var reopenedSeed = reopenedDatabase.ReadScheduleSeed();
+        var restarted = DailyCheckSchedule.WithJitter(new TimeOnly(9, 0), Moscow, reopenedSeed);
+
+        Assert.Equal(seed, reopenedSeed);
+        Assert.Equal(next, restarted.Next(Pair.Id, reopenedStore.GetLatestCheck(Pair.Id), clock.Now));
+    }
+
+    [Theory]
+    [InlineData(0, 20, -60, 7, 20, 20)] // December 8 cycle at 23:20 on December 7 in Moscow.
+    [InlineData(23, 30, 60, 8, 21, 30)] // December 8 cycle at 00:30 on December 9 in Moscow.
+    public void JitterCanCrossMidnightWithoutChangingTheCycleDate(
+        int baseHour, int baseMinute, int offsetMinutes, int utcDay, int utcHour, int utcMinute)
+    {
+        var schedule = new DailyCheckSchedule(new TimeOnly(baseHour, baseMinute), Moscow,
+            (_, _) => TimeSpan.FromMinutes(offsetMinutes));
+        var dueAt = Utc(utcDay, utcHour).AddMinutes(utcMinute);
+        var latest = new CheckCycle(new DateOnly(2026, 12, 7), 1, Utc(7, 18), null, CheckResult.Succeeded, null);
+        var expected = new ScheduledCheck(new DateOnly(2026, 12, 8), 1, dueAt);
+
+        Assert.Equal(expected, schedule.Next(Pair.Id, latest, dueAt.AddTicks(-1)));
+        Assert.Equal(expected, schedule.Next(Pair.Id, latest, dueAt));
     }
 
     [Fact]

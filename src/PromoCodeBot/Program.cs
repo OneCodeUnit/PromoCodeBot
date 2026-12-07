@@ -11,7 +11,8 @@ var timeZone = TimeZoneInfo.FindSystemTimeZoneById(builder.Configuration["Schedu
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(timeZone);
-builder.Services.AddSingleton(new DailyCheckSchedule(checkTime, timeZone));
+builder.Services.AddSingleton(services => DailyCheckSchedule.WithJitter(
+    checkTime, timeZone, services.GetRequiredService<SqliteDatabase>().ReadScheduleSeed()));
 builder.Services.AddSingleton(PromoCodePair.ZenlessZoneZeroGame8);
 builder.Services.AddSingleton(new SqliteDatabase(builder.Configuration["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath));
 builder.Services.AddSingleton<PromoCodeStore>();
