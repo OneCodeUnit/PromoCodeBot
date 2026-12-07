@@ -103,7 +103,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         Assert.Equal(Utc(8, 6), await check.RunIfDueAsync(token));
         var firstSuccess = store.GetCatalog(Pair.Id).LastSuccessfulAt;
         var firstBatch = store.GetLatestBatch(Pair.Id)?.Id;
-        var firstJob = Assert.Single(store.GetDueDeliveries(10)).Id;
+        var firstJob = Assert.Single(store.GetDueImmediateDeliveries(10)).Id;
 
         handler.Response = () => Reply(HttpStatusCode.OK, "<html>Please wait</html>");
         clock.Now = Utc(8, 6);
@@ -117,7 +117,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         Assert.Equal(2, handler.Calls);
         Assert.Equal(firstSuccess, reopened.GetCatalog(Pair.Id).LastSuccessfulAt);
         Assert.Equal(firstBatch, reopened.GetLatestBatch(Pair.Id)?.Id);
-        Assert.Equal(firstJob, Assert.Single(reopened.GetDueDeliveries(10)).Id);
+        Assert.Equal(firstJob, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Id);
 
         handler.Response = () => Reply(HttpStatusCode.OK, html);
         clock.Now = Utc(8, 7);
@@ -127,7 +127,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         Assert.Equal(CheckResult.Succeeded, reopened.GetLatestCheck(Pair.Id)?.Result);
         Assert.Equal(clock.Now, reopened.GetCatalog(Pair.Id).LastSuccessfulAt);
         Assert.Equal(firstBatch, reopened.GetLatestBatch(Pair.Id)?.Id);
-        Assert.Equal(firstJob, Assert.Single(reopened.GetDueDeliveries(10)).Id);
+        Assert.Equal(firstJob, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Id);
     }
 
     [Fact]
@@ -207,7 +207,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
     private PromoCodeStore OpenStore()
     {
         var database = new SqliteDatabase(path);
-        database.Initialize(Pair);
+        database.Initialize(Moscow, Pair);
         return new PromoCodeStore(database, clock, Moscow);
     }
 

@@ -1,5 +1,7 @@
+using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 using PromoCodeBot.Catalog;
+using PromoCodeBot.Scheduling;
 using PromoCodeBot.Storage;
 
 namespace PromoCodeBot.Tests;
@@ -22,7 +24,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     public PromoCodeStoreTests()
     {
         database = new SqliteDatabase(path);
-        database.Initialize(Game8, OtherGame);
+        database.Initialize(Moscow, Game8, OtherGame);
         store = new PromoCodeStore(database, clock, Moscow);
     }
 
@@ -35,7 +37,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(text.Created);
         Assert.Equal(SubscriptionCatalogStatus.WaitingForFirstCheck, text.CatalogStatus);
         Assert.Null(store.GetCatalog(Pair).LastSuccessfulAt);
-        Assert.Empty(store.GetDueDeliveries(10));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
 
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"), ExpiredStream())));
 
@@ -47,7 +49,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var batch = Assert.IsType<BatchView>(store.GetLatestBatch(Pair));
         Assert.Equal(clock.Now, batch.DetectedAt);
         Assert.Equal("ALPHA", Assert.Single(batch.ActiveCodes).Key);
-        var jobs = store.GetDueDeliveries(10);
+        var jobs = store.GetDueImmediateDeliveries(10);
         Assert.Equal([text.Subscription, link.Subscription], jobs.Select(job => job.Subscription));
         Assert.All(jobs, job =>
         {
@@ -64,77 +66,171 @@ public sealed class PromoCodeStoreTests : IDisposable
         const long laterChat = 9_000_000_003;
         const long newcomer = 9_000_000_004;
         var detectedAt = clock.Now.AddHours(7); // 10:00 in Moscow.
-        Assert.True(store.SetNotificationTime(Chat, new TimeOnly(9, 0)));
-        Assert.True(store.SetNotificationTime(OtherChat, new TimeOnly(10, 0)));
-        Assert.True(store.SetNotificationTime(laterChat, new TimeOnly(11, 0)));
+        Assert.True(store.SetNotificationHour(Chat, 9));
+        Assert.True(store.SetNotificationHour(OtherChat, 10));
+        Assert.True(store.SetNotificationHour(laterChat, 11));
         store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
         store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text);
         store.Subscribe(laterChat, Pair, SubscriptionFormat.Text);
         clock.Now = detectedAt;
 
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
-        Assert.Equal(OtherChat, Assert.Single(store.GetDueDeliveries(10)).Subscription.ChatId);
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
+        Assert.Equal(OtherChat, Assert.Single(store.GetDueHourlyDeliveries(clock.Now)).Subscription.ChatId);
 
-        store.SetNotificationTime(newcomer, new TimeOnly(9, 0));
+        store.SetNotificationHour(newcomer, 9);
         store.Subscribe(newcomer, Pair, SubscriptionFormat.Text);
         Assert.Equal(DeliveryKind.Welcome,
-            Assert.Single(store.GetDueDeliveries(10), job => job.Subscription.ChatId == newcomer).Kind);
+            Assert.Single(store.GetDueImmediateDeliveries(10), job => job.Subscription.ChatId == newcomer).Kind);
 
         clock.Now = detectedAt.AddHours(1);
-        Assert.Contains(store.GetDueDeliveries(10), job => job.Subscription.ChatId == laterChat);
-        Assert.DoesNotContain(store.GetDueDeliveries(10), job => job.Subscription.ChatId == Chat);
+        Assert.Contains(store.GetDueHourlyDeliveries(clock.Now), group => group.Subscription.ChatId == laterChat);
+        Assert.DoesNotContain(store.GetDueHourlyDeliveries(clock.Now), group => group.Subscription.ChatId == Chat);
 
         clock.Now = detectedAt.AddHours(23).AddTicks(-1);
-        Assert.DoesNotContain(store.GetDueDeliveries(10), job => job.Subscription.ChatId == Chat);
+        Assert.DoesNotContain(store.GetDueHourlyDeliveries(clock.Now), group => group.Subscription.ChatId == Chat);
         clock.Now = detectedAt.AddHours(23);
         var reopened = new PromoCodeStore(database, clock, Moscow);
-        Assert.Equal(new TimeOnly(9, 0), reopened.GetNotificationTime(Chat));
-        Assert.Contains(reopened.GetDueDeliveries(10), job => job.Subscription.ChatId == Chat);
+        Assert.Equal(9, reopened.GetNotificationHour(Chat));
+        Assert.Contains(reopened.GetDueHourlyDeliveries(clock.Now), group => group.Subscription.ChatId == Chat);
     }
 
     [Fact]
     public void ChangingThePreferenceReschedulesPendingBatchesAcrossPairs()
     {
-        store.SetNotificationTime(Chat, new TimeOnly(16, 0));
+        store.SetNotificationHour(Chat, 16);
         store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
         store.Subscribe(Chat, OtherPair, SubscriptionFormat.Link);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         Assert.True(store.ApplySnapshot(OtherPair, FirstDay, 1, Snapshot(Code("BETA"))));
-        Assert.Empty(store.GetDueDeliveries(10));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
 
         clock.Now = clock.Now.AddHours(1);
-        Assert.True(store.SetNotificationTime(Chat, new TimeOnly(5, 0))); // Due at 02:00 UTC.
-        Assert.Empty(store.GetDueDeliveries(10));
+        Assert.True(store.SetNotificationHour(Chat, 5)); // Due at 02:00 UTC.
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
         clock.Now = clock.Now.AddHours(1);
-        Assert.False(store.SetNotificationTime(Chat, new TimeOnly(5, 0)));
-        Assert.Equal(2, store.GetDueDeliveries(10).Count);
-        Assert.True(store.SetNotificationTime(Chat, new TimeOnly(16, 0)));
-        Assert.Empty(store.GetDueDeliveries(10));
-        Assert.True(store.SetNotificationTime(Chat, null));
-        Assert.Null(store.GetNotificationTime(Chat));
-        Assert.Equal(2, store.GetDueDeliveries(10).Count);
+        Assert.False(store.SetNotificationHour(Chat, 5));
+        Assert.Equal(2, store.GetDueHourlyDeliveries(clock.Now).Count);
+        Assert.True(store.SetNotificationHour(Chat, 16));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
+        Assert.True(store.SetNotificationHour(Chat, null));
+        Assert.Null(store.GetNotificationHour(Chat));
+        Assert.Equal(2, store.GetDueImmediateDeliveries(10).Count);
     }
 
     [Fact]
     public void EarlierNotificationTimeDoesNotOverrideAnExistingDeliveryDelay()
     {
-        store.SetNotificationTime(Chat, new TimeOnly(16, 0));
+        store.SetNotificationHour(Chat, 16);
         store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
-        ReadScalar($"UPDATE delivery_queue SET next_attempt_utc = next_attempt_utc + {TimeSpan.TicksPerHour};");
+        ReadScalar($"UPDATE delivery_queue SET retry_after_utc = {clock.Now.AddHours(1).UtcTicks};");
 
-        Assert.True(store.SetNotificationTime(Chat, null));
-        Assert.Empty(store.GetDueDeliveries(10));
+        Assert.True(store.SetNotificationHour(Chat, null));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
 
         clock.Now = clock.Now.AddHours(1);
-        Assert.Single(store.GetDueDeliveries(10));
+        Assert.Single(store.GetDueImmediateDeliveries(10));
+        Assert.Empty(store.GetDueHourlyDeliveries(clock.Now));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(24)]
+    public void NotificationHourMustBeWithinOneDay(int hour) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => store.SetNotificationHour(Chat, hour));
+
+    [Fact]
+    public async Task HourlyQueueGroupsMissedBatchesAndWaitsForTheNextLocalHour()
+    {
+        store.SetNotificationHour(Chat, 4);
+        store.SetNotificationHour(OtherChat, 6);
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text);
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("ALPHA"), Code("BETA"))));
+        var runnerClock = new TimerClock(clock.Now.AddHours(2).AddMinutes(15)); // 05:15 in Moscow.
+        var queue = new HourlyNotificationQueue(store, runnerClock, Moscow);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(10));
+        var received = new List<HourlyDeliveryGroup>();
+        var dispatch = queue.RunAsync((group, _) =>
+        {
+            received.Add(group);
+            foreach (var delivery in group.Deliveries)
+            {
+                ReadScalar($"UPDATE delivery_queue SET state = 'delivered' WHERE id = {delivery.Id};");
+            }
+
+            return Task.CompletedTask;
+        }, stop.Token);
+
+        try
+        {
+            // Both chats have work left from the previous day. The later chat's new batch is still waiting for 06:00.
+            var firstWait = await runnerClock.Timers.Reader.ReadAsync(stop.Token);
+            Assert.Equal(TimeSpan.FromMinutes(45), firstWait.DueAfter);
+            Assert.Collection(received,
+                group =>
+                {
+                    Assert.Equal(Chat, group.Subscription.ChatId);
+                    Assert.Equal(["ALPHA", "BETA"], group.Deliveries.SelectMany(job => job.Codes).Select(code => code.Key));
+                },
+                group =>
+                {
+                    Assert.Equal(OtherChat, group.Subscription.ChatId);
+                    Assert.Equal("ALPHA", Assert.Single(Assert.Single(group.Deliveries).Codes).Key);
+                });
+
+            runnerClock.Now = runnerClock.Now.AddMinutes(45);
+            firstWait.Fire();
+            var secondWait = await runnerClock.Timers.Reader.ReadAsync(stop.Token);
+            Assert.Equal(TimeSpan.FromHours(1), secondWait.DueAfter);
+            var current = received[2];
+            Assert.Equal(OtherChat, current.Subscription.ChatId);
+            Assert.Equal("BETA", Assert.Single(Assert.Single(current.Deliveries).Codes).Key);
+            Assert.Equal(3, received.Count);
+            Assert.Empty(store.GetDueImmediateDeliveries(10));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => dispatch);
+        }
+    }
+
+    [Fact]
+    public void MigrationRoundsLegacyPreferencesAndPendingSlotsUpToTheNextHour()
+    {
+        store.SetNotificationHour(Chat, 19);
+        store.SetNotificationHour(OtherChat, 23);
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text);
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
+        RestoreVersionTwoQueueSchema();
+        ReadScalar(
+            $"""
+            UPDATE notification_preferences SET local_time_ticks = local_time_ticks + {TimeSpan.FromMinutes(40).Ticks};
+            UPDATE delivery_queue SET available_utc = available_utc + {TimeSpan.FromMinutes(40).Ticks};
+            """);
+
+        database.Initialize(Moscow, Game8, OtherGame);
+
+        Assert.Equal(20, store.GetNotificationHour(Chat));
+        Assert.Equal(0, store.GetNotificationHour(OtherChat));
+        clock.Now = clock.Now.AddHours(17).AddTicks(-1);
+        Assert.Empty(store.GetDueHourlyDeliveries(clock.Now));
+        clock.Now = clock.Now.AddTicks(1);
+        Assert.Equal(Chat, Assert.Single(store.GetDueHourlyDeliveries(clock.Now)).Subscription.ChatId);
+        clock.Now = clock.Now.AddHours(4);
+        Assert.Contains(store.GetDueHourlyDeliveries(clock.Now), group => group.Subscription.ChatId == OtherChat);
     }
 
     [Fact]
     public void DifferentSitesUseDifferentTablesAndGamesOnOneSiteShareItsTable()
     {
         var secondSource = Game8 with { Id = "zzz-source2", SourceId = "source2" };
-        database.Initialize(Game8, OtherGame, secondSource);
+        database.Initialize(Moscow, Game8, OtherGame, secondSource);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("SAME", 120))));
         Assert.True(store.ApplySnapshot(OtherPair, FirstDay, 1, Snapshot(Code("SAME", 15))));
         Assert.True(store.ApplySnapshot(secondSource.Id, FirstDay, 1, Snapshot(Code("SAME", 300))));
@@ -145,7 +241,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(store.ApplySnapshot(secondSource.Id, AdvanceDay(), 1, Snapshot()));
         Assert.Equal(2L, ReadScalar("SELECT count(*) FROM codes_game8;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM codes_source2;"));
-        Assert.Throws<InvalidDataException>(() => database.Initialize(Game8 with { SourceId = "source2" }));
+        Assert.Throws<InvalidDataException>(() => database.Initialize(Moscow, Game8 with { SourceId = "source2" }));
     }
 
     [Fact]
@@ -154,6 +250,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var subscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Subscription;
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         var batch = store.GetLatestBatch(Pair)!;
+        RestoreVersionTwoQueueSchema();
         ReadScalar(
             """
             CREATE TABLE current_codes AS
@@ -167,15 +264,15 @@ public sealed class PromoCodeStoreTests : IDisposable
             PRAGMA user_version = 1;
             """);
 
-        database.Initialize(Game8, OtherGame);
+        database.Initialize(Moscow, Game8, OtherGame);
 
-        Assert.Equal(2L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(3L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name = 'current_codes';"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM codes_game8;"));
         Assert.Equal("ALPHA", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
         Assert.Equal(batch.Id, store.GetLatestBatch(Pair)?.Id);
         Assert.Equal(subscription, Assert.Single(store.GetSubscriptions(Chat)));
-        Assert.Equal(batch.Id, Assert.Single(store.GetDueDeliveries(10)).BatchId);
+        Assert.Equal(batch.Id, Assert.Single(store.GetDueImmediateDeliveries(10)).BatchId);
         Assert.Equal(CheckResult.Succeeded, store.GetLatestCheck(Pair)?.Result);
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
     }
@@ -190,7 +287,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         var signup = store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
         Assert.Equal(SubscriptionCatalogStatus.HasActiveCodes, signup.CatalogStatus);
-        var welcome = Assert.Single(store.GetDueDeliveries(10));
+        var welcome = Assert.Single(store.GetDueImmediateDeliveries(10));
         Assert.Equal(signup.Subscription, welcome.Subscription);
         Assert.Equal(DeliveryKind.Welcome, welcome.Kind);
         Assert.Null(welcome.BatchId);
@@ -202,16 +299,16 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(signup.Subscription, repeat.Subscription);
         Assert.False(store.ChangeFormat(OtherChat, Pair, signup.Subscription.Id, SubscriptionFormat.Text));
         Assert.True(store.ChangeFormat(Chat, Pair, signup.Subscription.Id, SubscriptionFormat.Text));
-        Assert.Equal(SubscriptionFormat.Text, Assert.Single(store.GetDueDeliveries(10)).Subscription.Format);
+        Assert.Equal(SubscriptionFormat.Text, Assert.Single(store.GetDueImmediateDeliveries(10)).Subscription.Format);
         Assert.False(store.Unsubscribe(Chat, OtherPair, signup.Subscription.Id));
         Assert.True(store.Unsubscribe(Chat, Pair, signup.Subscription.Id));
-        Assert.Empty(store.GetDueDeliveries(10));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
 
         var again = store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
         Assert.True(again.Created);
         Assert.NotEqual(signup.Subscription.Id, again.Subscription.Id);
         Assert.False(store.Unsubscribe(Chat, Pair, signup.Subscription.Id));
-        Assert.Equal(["OLD", "NEW"], Assert.Single(store.GetDueDeliveries(10)).Codes.Select(code => code.Key));
+        Assert.Equal(["OLD", "NEW"], Assert.Single(store.GetDueImmediateDeliveries(10)).Codes.Select(code => code.Key));
     }
 
     [Fact]
@@ -224,7 +321,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(SubscriptionCatalogStatus.NoActiveCodes, signup.CatalogStatus);
         Assert.NotNull(store.GetCatalog(Pair).LastSuccessfulAt);
         Assert.Null(store.GetLatestBatch(Pair));
-        Assert.Empty(store.GetDueDeliveries(10));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
     }
 
     [Fact]
@@ -236,7 +333,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         var secondDay = AdvanceDay();
         Assert.True(store.ApplySnapshot(Pair, secondDay, 1, Snapshot(Code("ALPHA"), Code("BETA"))));
-        Assert.Single(store.GetDueDeliveries(10));
+        Assert.Single(store.GetDueImmediateDeliveries(10));
 
         Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("alpha", 300, "(Asia Server)"))));
         var filtered = store.GetLatestBatch(Pair)!;
@@ -250,7 +347,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(300, reward.Quantity);
         Assert.Equal(new Uri("https://example.test/reward"), reward.Url);
         Assert.Equal(new Uri("https://example.test/reward.png"), reward.ImageUrl);
-        Assert.Single(store.GetDueDeliveries(10));
+        Assert.Single(store.GetDueImmediateDeliveries(10));
 
         var fourthDay = AdvanceDay();
         Assert.True(store.ApplySnapshot(Pair, fourthDay, 1, Snapshot(Code("alpha"), Code("beta"))));
@@ -260,7 +357,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.NotEqual(first.Id, reappearance.Id);
         Assert.Equal("BETA", Assert.Single(reappearance.ActiveCodes).Key);
         Assert.Equal(clock.Now, reappearance.DetectedAt);
-        Assert.Collection(store.GetDueDeliveries(10),
+        Assert.Collection(store.GetDueImmediateDeliveries(10),
             old => Assert.Contains(new DeliveryCode("BETA", first.Id), old.Codes),
             current => Assert.Equal(new DeliveryCode("BETA", reappearance.Id), Assert.Single(current.Codes)));
     }
@@ -283,12 +380,12 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(initialBatch.Id, store.GetLatestBatch(Pair)?.Id);
         Assert.Empty(store.GetLatestBatch(Pair)!.ActiveCodes);
         Assert.Equal(SubscriptionCatalogStatus.NoActiveCodes, store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text).CatalogStatus);
-        Assert.Single(store.GetDueDeliveries(10));
+        Assert.Single(store.GetDueImmediateDeliveries(10));
 
         Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(stream with { ExpiresAt = expiry.AddDays(2) })));
         Assert.NotEqual(initialBatch.Id, store.GetLatestBatch(Pair)?.Id);
         Assert.Single(store.GetLatestBatch(Pair)!.ActiveCodes);
-        Assert.Equal(3, store.GetDueDeliveries(10).Count);
+        Assert.Equal(3, store.GetDueImmediateDeliveries(10).Count);
     }
 
     [Fact]
@@ -298,22 +395,22 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         var lastSuccessfulAt = store.GetCatalog(Pair).LastSuccessfulAt;
         var batch = store.GetLatestBatch(Pair)!;
-        var job = Assert.Single(store.GetDueDeliveries(10));
+        var job = Assert.Single(store.GetDueImmediateDeliveries(10));
         var nextDay = AdvanceDay();
         var retryAt = clock.Now.AddHours(1);
         Assert.True(store.RecordCheckFailure(Pair, nextDay, 1, retryAt, "Game8 returned HTTP 202."));
         Assert.False(store.RecordCheckFailure(Pair, nextDay, 1, retryAt.AddHours(1), "Stale failure"));
 
         var reopenedDatabase = new SqliteDatabase(path);
-        reopenedDatabase.Initialize(Game8, OtherGame);
+        reopenedDatabase.Initialize(Moscow, Game8, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(2L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(3L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
         Assert.Equal(batch.Id, reopened.GetLatestBatch(Pair)?.Id);
-        Assert.Equal(job.Id, Assert.Single(reopened.GetDueDeliveries(10)).Id);
+        Assert.Equal(job.Id, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Id);
         Assert.Equal(new CheckCycle(nextDay, 1, clock.Now, retryAt, CheckResult.Retry, "Game8 returned HTTP 202."),
             reopened.GetLatestCheck(Pair));
 
@@ -321,7 +418,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(reopened.ApplySnapshot(Pair, nextDay, 2, Snapshot(Code("ALPHA"))));
         Assert.Equal(new CheckCycle(nextDay, 2, retryAt, null, CheckResult.Succeeded, null), reopened.GetLatestCheck(Pair));
         Assert.Equal(retryAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
-        Assert.Single(reopened.GetDueDeliveries(10));
+        Assert.Single(reopened.GetDueImmediateDeliveries(10));
     }
 
     [Fact]
@@ -345,7 +442,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         Assert.True((await subscribe).Created);
         Assert.True(await refresh);
-        var deliveries = store.GetDueDeliveries(10);
+        var deliveries = store.GetDueImmediateDeliveries(10);
         Assert.All(deliveries, delivery => Assert.Equal(Chat, delivery.Subscription.ChatId));
         Assert.Equal(["NEW", "OLD"], deliveries.SelectMany(job => job.Codes).Select(code => code.Key).Order());
         Assert.Contains("OLD", Assert.Single(deliveries, job => job.Kind == DeliveryKind.Welcome).Codes.Select(code => code.Key));
@@ -367,7 +464,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         Assert.Equal("OLD", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
         Assert.Equal("OLD", Assert.Single(store.GetLatestBatch(Pair)!.ActiveCodes).Key);
-        Assert.Equal("OLD", Assert.Single(Assert.Single(store.GetDueDeliveries(10)).Codes).Key);
+        Assert.Equal("OLD", Assert.Single(Assert.Single(store.GetDueImmediateDeliveries(10)).Codes).Key);
         Assert.Equal(FirstDay, store.GetLatestCheck(Pair)?.Date);
         ReadScalar("DROP TRIGGER reject_delivery;");
         Assert.True(store.ApplySnapshot(Pair, nextDay, 1, Snapshot(Code("NEW"))));
@@ -386,7 +483,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Throws<SqliteException>(() => store.Subscribe(Chat, Pair, SubscriptionFormat.Text));
 
         Assert.Empty(store.GetSubscriptions(Chat));
-        Assert.Empty(store.GetDueDeliveries(10));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
     }
 
     private object? ReadScalar(string sql)
@@ -397,6 +494,21 @@ public sealed class PromoCodeStoreTests : IDisposable
         command.CommandText = sql;
         return command.ExecuteScalar();
     }
+
+    private void RestoreVersionTwoQueueSchema() => ReadScalar(
+        """
+        CREATE TABLE notification_preferences (chat_id INTEGER PRIMARY KEY, local_time_ticks INTEGER NOT NULL);
+        INSERT INTO notification_preferences SELECT chat_id, local_hour * 36000000000 FROM notification_hours;
+        DROP TABLE notification_hours;
+        DROP INDEX delivery_hourly_due;
+        DROP INDEX delivery_immediate_due;
+        ALTER TABLE delivery_queue ADD COLUMN next_attempt_utc INTEGER NOT NULL DEFAULT 0;
+        UPDATE delivery_queue SET next_attempt_utc = COALESCE(retry_after_utc, available_utc);
+        ALTER TABLE delivery_queue DROP COLUMN hourly;
+        ALTER TABLE delivery_queue DROP COLUMN retry_after_utc;
+        CREATE INDEX delivery_due ON delivery_queue (state, next_attempt_utc, id);
+        PRAGMA user_version = 2;
+        """);
 
     private string ConnectionString => new SqliteConnectionStringBuilder { DataSource = path, ForeignKeys = true }.ToString();
 
@@ -430,5 +542,28 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         public DateTimeOffset Now { get; set; } = now;
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class TimerClock(DateTimeOffset now) : TimeProvider
+    {
+        public Channel<TestTimer> Timers { get; } = Channel.CreateUnbounded<TestTimer>();
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new TestTimer(callback, state, dueTime);
+            Timers.Writer.TryWrite(timer);
+            return timer;
+        }
+    }
+
+    private sealed class TestTimer(TimerCallback callback, object? state, TimeSpan dueAfter) : ITimer
+    {
+        public TimeSpan DueAfter { get; } = dueAfter;
+        public void Fire() => callback(state);
+        public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        public void Dispose() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

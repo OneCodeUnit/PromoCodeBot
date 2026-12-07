@@ -4,46 +4,52 @@ namespace PromoCodeBot.Storage;
 
 public sealed partial class PromoCodeStore
 {
-    public TimeOnly? GetNotificationTime(long chatId)
+    public int? GetNotificationHour(long chatId)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
-        return ReadNotificationTime(transaction, chatId);
+        return ReadNotificationHour(transaction, chatId);
     }
 
-    public bool SetNotificationTime(long chatId, TimeOnly? localTime)
+    public bool SetNotificationHour(long chatId, int? localHour)
     {
+        if (localHour is < 0 or > 23)
+        {
+            throw new ArgumentOutOfRangeException(nameof(localHour));
+        }
+
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
-        if (ReadNotificationTime(transaction, chatId) == localTime)
+        if (ReadNotificationHour(transaction, chatId) == localHour)
         {
             return false;
         }
 
-        using var save = localTime is { } time
+        using var save = localHour is { } hour
             ? transaction.Command(
                 """
-                INSERT INTO notification_preferences (chat_id, local_time_ticks) VALUES ($chat, $time)
-                ON CONFLICT (chat_id) DO UPDATE SET local_time_ticks = excluded.local_time_ticks;
-                """, ("$chat", chatId), ("$time", time.Ticks))
-            : transaction.Command("DELETE FROM notification_preferences WHERE chat_id = $chat;", ("$chat", chatId));
+                INSERT INTO notification_hours (chat_id, local_hour) VALUES ($chat, $hour)
+                ON CONFLICT (chat_id) DO UPDATE SET local_hour = excluded.local_hour;
+                """, ("$chat", chatId), ("$hour", hour))
+            : transaction.Command("DELETE FROM notification_hours WHERE chat_id = $chat;", ("$chat", chatId));
         save.ExecuteNonQuery();
 
         using var reschedule = transaction.Command(
             """
-            UPDATE delivery_queue SET available_utc = $due
-            WHERE kind = 'new' AND state = 'pending'
+            UPDATE delivery_queue SET available_utc = $due, hourly = $hourly
+            WHERE kind = 'new' AND state = 'pending' AND retry_after_utc IS NULL
                 AND subscription_id IN (SELECT id FROM subscriptions WHERE chat_id = $chat);
-            """, ("$chat", chatId), ("$due", NotificationDueAt(timeProvider.GetUtcNow(), localTime).UtcTicks));
+            """, ("$chat", chatId), ("$hourly", localHour.HasValue),
+            ("$due", NotificationDueAt(timeProvider.GetUtcNow(), localHour).UtcTicks));
         reschedule.ExecuteNonQuery();
         transaction.Commit();
         return true;
     }
 
-    private static TimeOnly? ReadNotificationTime(SqliteTransaction transaction, long chatId)
+    private static int? ReadNotificationHour(SqliteTransaction transaction, long chatId)
     {
         using var command = transaction.Command(
-            "SELECT local_time_ticks FROM notification_preferences WHERE chat_id = $chat;", ("$chat", chatId));
-        return command.ExecuteScalar() is long ticks ? new TimeOnly(ticks) : null;
+            "SELECT local_hour FROM notification_hours WHERE chat_id = $chat;", ("$chat", chatId));
+        return command.ExecuteScalar() is long hour ? (int)hour : null;
     }
 }

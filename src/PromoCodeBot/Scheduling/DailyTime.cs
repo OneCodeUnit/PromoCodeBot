@@ -23,4 +23,11 @@ internal static class DailyTime
         var today = On(date, time, zone);
         return today >= instant ? today : On(date.AddDays(1), time, zone);
     }
+
+    public static DateTimeOffset NextHour(DateTimeOffset instant, TimeZoneInfo zone)
+    {
+        var local = TimeZoneInfo.ConvertTime(instant, zone);
+        var next = new DateTime(local.Year, local.Month, local.Day, local.Hour, 0, 0).AddHours(1);
+        return On(DateOnly.FromDateTime(next), TimeOnly.FromDateTime(next), zone);
+    }
 }

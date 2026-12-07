@@ -28,6 +28,7 @@ public sealed record SubscriptionResult(Subscription Subscription, bool Created,
 public sealed record DeliveryCode(string Key, long AppearanceId);
 public sealed record PendingDelivery(
     long Id, Subscription Subscription, DeliveryKind Kind, long? BatchId, int PartNumber, IReadOnlyList<DeliveryCode> Codes);
+public sealed record HourlyDeliveryGroup(Subscription Subscription, IReadOnlyList<PendingDelivery> Deliveries);
 
 public sealed partial class PromoCodeStore
 {
@@ -96,18 +97,32 @@ public sealed partial class PromoCodeStore
         return removed;
     }
 
-    public IReadOnlyList<PendingDelivery> GetDueDeliveries(int limit)
+    public IReadOnlyList<PendingDelivery> GetDueImmediateDeliveries(int limit)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        return ReadDueDeliveries(hourly: false, timeProvider.GetUtcNow(), limit);
+    }
+
+    public IReadOnlyList<HourlyDeliveryGroup> GetDueHourlyDeliveries(DateTimeOffset through) =>
+        ReadDueDeliveries(hourly: true, through, limit: -1)
+            .GroupBy(delivery => delivery.Subscription)
+            .Select(group => new HourlyDeliveryGroup(group.Key, group.ToArray()))
+            .ToArray();
+
+    private IReadOnlyList<PendingDelivery> ReadDueDeliveries(bool hourly, DateTimeOffset through, int limit)
+    {
+        var (lane, due) = hourly
+            ? ("q.hourly = 1 AND q.retry_after_utc IS NULL", "q.available_utc")
+            : ("(q.hourly = 0 OR q.retry_after_utc IS NOT NULL)", "COALESCE(q.retry_after_utc, q.available_utc)");
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = transaction.Command(
-            """
+            $"""
             SELECT s.id, s.chat_id, s.pair_id, s.format, q.id, q.kind, q.batch_id, q.part_number, q.codes
             FROM delivery_queue q JOIN subscriptions s ON s.id = q.subscription_id
-            WHERE q.state = 'pending' AND q.available_utc <= $now AND q.next_attempt_utc <= $now
-            ORDER BY MAX(q.available_utc, q.next_attempt_utc), q.id LIMIT $limit;
-            """, ("$now", timeProvider.GetUtcNow().UtcTicks), ("$limit", limit));
+            WHERE q.state = 'pending' AND {lane} AND {due} <= $through
+            ORDER BY {due}, q.id LIMIT $limit;
+            """, ("$through", through.UtcTicks), ("$limit", limit));
         using var reader = command.ExecuteReader();
         var deliveries = new List<PendingDelivery>();
         while (reader.Read())
@@ -154,8 +169,8 @@ public sealed partial class PromoCodeStore
     {
         using var command = transaction.Command(
             """
-            INSERT INTO delivery_queue (pair_id, subscription_id, kind, part_number, codes, state, available_utc, next_attempt_utc)
-            VALUES ($pair, $subscription, 'welcome', 1, $codes, 'pending', $now, $now);
+            INSERT INTO delivery_queue (pair_id, subscription_id, kind, part_number, codes, state, available_utc)
+            VALUES ($pair, $subscription, 'welcome', 1, $codes, 'pending', $now);
             """, ("$pair", subscription.PairId), ("$subscription", subscription.Id),
             ("$codes", JsonSerializer.Serialize(codes, StoredJson)), ("$now", now.UtcTicks));
         command.ExecuteNonQuery();
@@ -164,36 +179,19 @@ public sealed partial class PromoCodeStore
     private void EnqueueBatch(
         SqliteTransaction transaction, string pairId, long id, DateTimeOffset now, DeliveryCode[] codes)
     {
-        var recipients = new List<(long SubscriptionId, DateTimeOffset DueAt)>();
-        using (var select = transaction.Command(
-            """
-            SELECT s.id, p.local_time_ticks FROM subscriptions s
-            LEFT JOIN notification_preferences p ON p.chat_id = s.chat_id
-            WHERE s.pair_id = $pair ORDER BY s.id;
-            """, ("$pair", pairId)))
-        using (var reader = select.ExecuteReader())
-        {
-            while (reader.Read())
-            {
-                var time = reader.IsDBNull(1) ? (TimeOnly?)null : new TimeOnly(reader.GetInt64(1));
-                recipients.Add((reader.GetInt64(0), NotificationDueAt(now, time)));
-            }
-        }
-
+        var dueByHour = Enumerable.Range(0, 24).Select(hour => NotificationDueAt(now, hour).UtcTicks);
         using var insert = transaction.Command(
             """
-            INSERT INTO delivery_queue (pair_id, subscription_id, kind, batch_id, part_number, codes, state, available_utc, next_attempt_utc)
-            VALUES ($pair, $subscription, 'new', $batch, 1, $codes, 'pending', $due, $now);
+            INSERT INTO delivery_queue (pair_id, subscription_id, kind, batch_id, part_number, codes, state, available_utc, hourly)
+            SELECT s.pair_id, s.id, 'new', $batch, 1, $codes, 'pending',
+                   COALESCE(json_extract($due, '$[' || h.local_hour || ']'), $now), h.local_hour IS NOT NULL
+            FROM subscriptions s LEFT JOIN notification_hours h ON h.chat_id = s.chat_id
+            WHERE s.pair_id = $pair ORDER BY s.id;
             """, ("$batch", id), ("$codes", JsonSerializer.Serialize(codes, StoredJson)),
-            ("$pair", pairId), ("$subscription", 0L), ("$due", 0L), ("$now", now.UtcTicks));
-        foreach (var (subscriptionId, dueAt) in recipients)
-        {
-            insert.Parameters["$subscription"].Value = subscriptionId;
-            insert.Parameters["$due"].Value = dueAt.UtcTicks;
-            insert.ExecuteNonQuery();
-        }
+            ("$pair", pairId), ("$due", JsonSerializer.Serialize(dueByHour)), ("$now", now.UtcTicks));
+        insert.ExecuteNonQuery();
     }
 
-    private DateTimeOffset NotificationDueAt(DateTimeOffset now, TimeOnly? localTime) =>
-        localTime is { } time ? DailyTime.AtOrAfter(now, time, timeZone) : now;
+    private DateTimeOffset NotificationDueAt(DateTimeOffset now, int? localHour) =>
+        localHour is { } hour ? DailyTime.AtOrAfter(now, new TimeOnly(hour, 0), timeZone) : now;
 }

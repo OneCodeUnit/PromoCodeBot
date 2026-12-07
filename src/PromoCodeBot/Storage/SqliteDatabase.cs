@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using PromoCodeBot.Catalog;
+using PromoCodeBot.Scheduling;
 
 namespace PromoCodeBot.Storage;
 
@@ -9,7 +10,7 @@ public sealed class SqliteDatabase(string databasePath)
 
     private readonly string path = Path.GetFullPath(databasePath);
 
-    public void Initialize(params PromoCodePair[] pairs)
+    public void Initialize(TimeZoneInfo timeZone, params PromoCodePair[] pairs)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var connection = Open();
@@ -31,6 +32,11 @@ public sealed class SqliteDatabase(string databasePath)
         {
             using var migration = transaction.Command(Migrations[index]);
             migration.ExecuteNonQuery();
+            if (index == 2)
+            {
+                RoundLegacyDeliveryTimes(transaction, timeZone);
+            }
+
             using var setVersion = transaction.Command($"PRAGMA user_version = {index + 1};");
             setVersion.ExecuteNonQuery();
         }
@@ -55,6 +61,30 @@ public sealed class SqliteDatabase(string databasePath)
         }
 
         transaction.Commit();
+    }
+
+    private static void RoundLegacyDeliveryTimes(SqliteTransaction transaction, TimeZoneInfo timeZone)
+    {
+        using var select = transaction.Command(
+            "SELECT id, available_utc FROM delivery_queue WHERE state = 'pending' AND hourly = 1 AND retry_after_utc IS NULL;");
+        using var reader = select.ExecuteReader();
+        var changes = new List<(long Id, long Due)>();
+        while (reader.Read())
+        {
+            var due = reader.ReadUtc(1);
+            if (TimeZoneInfo.ConvertTime(due, timeZone).TimeOfDay.Ticks % TimeSpan.TicksPerHour != 0)
+            {
+                changes.Add((reader.GetInt64(0), DailyTime.NextHour(due, timeZone).UtcTicks));
+            }
+        }
+
+        reader.Close();
+        foreach (var (id, due) in changes)
+        {
+            using var update = transaction.Command("UPDATE delivery_queue SET available_utc = $due WHERE id = $id;",
+                ("$due", due), ("$id", id));
+            update.ExecuteNonQuery();
+        }
     }
 
     internal SqliteConnection Open()
@@ -218,6 +248,29 @@ public sealed class SqliteDatabase(string databasePath)
                expires_utc, expires_offset_minutes, appearance_batch_id, position
         FROM current_codes;
         DROP TABLE current_codes;
+        """,
+        """
+        CREATE TABLE notification_hours (
+            chat_id INTEGER PRIMARY KEY,
+            local_hour INTEGER NOT NULL CHECK (local_hour BETWEEN 0 AND 23)
+        );
+        INSERT INTO notification_hours (chat_id, local_hour)
+        SELECT chat_id, ((local_time_ticks + 35999999999) / 36000000000) % 24 FROM notification_preferences;
+        DROP TABLE notification_preferences;
+
+        ALTER TABLE delivery_queue ADD COLUMN hourly INTEGER NOT NULL DEFAULT 0 CHECK (hourly IN (0, 1));
+        ALTER TABLE delivery_queue ADD COLUMN retry_after_utc INTEGER;
+        UPDATE delivery_queue
+        SET hourly = kind = 'new' AND subscription_id IN (
+                SELECT s.id FROM subscriptions s JOIN notification_hours h ON h.chat_id = s.chat_id),
+            retry_after_utc = CASE WHEN next_attempt_utc > available_utc THEN next_attempt_utc ELSE NULL END;
+        DROP INDEX delivery_due;
+        ALTER TABLE delivery_queue DROP COLUMN next_attempt_utc;
+
+        CREATE INDEX delivery_hourly_due ON delivery_queue (available_utc, id)
+            WHERE state = 'pending' AND hourly = 1 AND retry_after_utc IS NULL;
+        CREATE INDEX delivery_immediate_due ON delivery_queue (COALESCE(retry_after_utc, available_utc), id)
+            WHERE state = 'pending' AND (hourly = 0 OR retry_after_utc IS NOT NULL);
         """
     ];
 }

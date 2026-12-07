@@ -15,11 +15,12 @@ builder.Services.AddSingleton(new DailyCheckSchedule(checkTime, timeZone));
 builder.Services.AddSingleton(PromoCodePair.ZenlessZoneZeroGame8);
 builder.Services.AddSingleton(new SqliteDatabase(builder.Configuration["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath));
 builder.Services.AddSingleton<PromoCodeStore>();
+builder.Services.AddSingleton<HourlyNotificationQueue>();
 builder.Services.AddHttpClient<Game8PageClient>(client => client.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddSingleton<Game8PageParser>();
 builder.Services.AddSingleton<ScheduledGame8Check>();
 builder.Services.AddHostedService<Worker>();
 
 using var host = builder.Build();
-host.Services.GetRequiredService<SqliteDatabase>().Initialize(host.Services.GetServices<PromoCodePair>().ToArray());
+host.Services.GetRequiredService<SqliteDatabase>().Initialize(timeZone, host.Services.GetServices<PromoCodePair>().ToArray());
 await host.RunAsync();
