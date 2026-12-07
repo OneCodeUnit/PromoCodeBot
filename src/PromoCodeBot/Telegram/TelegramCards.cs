@@ -5,14 +5,21 @@ using PromoCodeBot.Storage;
 
 namespace PromoCodeBot.Telegram;
 
-internal sealed record TelegramCard(string Html, Uri? PhotoUrl = null);
-
 internal static class TelegramCards
 {
     private const int MessageLimit = 4096;
-    private const int CaptionLimit = 1024;
+    private static readonly Dictionary<string, string> RewardEmoji = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Polychrome"] = "🌈",
+        ["Denny"] = "🪙",
+        ["Official Investigator Log"] = "📘",
+        ["Senior Investigator Log"] = "📘",
+        ["W-Engine Energy Module"] = "🔋",
+        ["W-Engine Power Supply"] = "🔋",
+        ["Bangboo Algorithm Module"] = "🤖"
+    };
 
-    public static IReadOnlyList<TelegramCard> Render(string heading, PromoCodePair pair, SubscriptionFormat format,
+    public static IReadOnlyList<string> Render(string heading, PromoCodePair pair, SubscriptionFormat format,
         IReadOnlyList<PromoCode> active, IReadOnlyList<PromoCode>? expired = null, string? note = null)
     {
         var ended = expired ?? [];
@@ -36,19 +43,13 @@ internal static class TelegramCards
             blocks.AddRange(ended.Skip(1).Select(code => CodeBlock(pair, format, code, expired: true)));
         }
 
-        var rendered = blocks.Select(block => block.SelectMany(RenderLine).ToArray()).ToArray();
-        if (active.Count == 1 && ended.Count == 0 && active[0].Rewards is [{ ImageUrl: { } image }] &&
-            IsHttps(image) && rendered.Select(JoinLines).Sum(block => block.Length + 2) - 2 <= CaptionLimit)
-        {
-            return [new TelegramCard(string.Join("\n\n", rendered.Select(block => JoinLines(block).Html)), image)];
-        }
-
-        var cards = new List<TelegramCard>();
+        var cards = new List<string>();
         var buffer = new StringBuilder();
         var length = 0;
-        foreach (var block in rendered)
+        foreach (var block in blocks)
         {
-            var wholeBlock = JoinLines(block);
+            var lines = block.SelectMany(RenderLine).ToArray();
+            var wholeBlock = JoinLines(lines);
             if (wholeBlock.Length <= MessageLimit)
             {
                 Append(wholeBlock, "\n\n");
@@ -56,7 +57,7 @@ internal static class TelegramCards
             }
 
             var separator = "\n\n";
-            foreach (var line in block)
+            foreach (var line in lines)
             {
                 Append(line, separator);
                 separator = "\n";
@@ -65,7 +66,7 @@ internal static class TelegramCards
 
         if (length > 0)
         {
-            cards.Add(new TelegramCard(buffer.ToString()));
+            cards.Add(buffer.ToString());
         }
 
         return cards;
@@ -74,7 +75,7 @@ internal static class TelegramCards
         {
             if (length > 0 && length + separator.Length + content.Length > MessageLimit)
             {
-                cards.Add(new TelegramCard(buffer.ToString()));
+                cards.Add(buffer.ToString());
                 buffer.Clear();
                 length = 0;
             }
@@ -100,7 +101,8 @@ internal static class TelegramCards
         var result = new List<Part[]> { code.Region is { Length: > 0 } region ? [codePart, new($" {region}")] : [codePart] };
         result.AddRange(code.Rewards.Select(reward => new Part[]
         {
-            new("• "), new(reward.DisplayText, Link: IsHttps(reward.Url) ? reward.Url : null)
+            new($"{RewardEmoji.GetValueOrDefault(reward.Name, "🎁")} "),
+            new(reward.DisplayText, Link: IsHttps(reward.Url) ? reward.Url : null)
         }));
         if (!string.IsNullOrWhiteSpace(code.Note))
         {

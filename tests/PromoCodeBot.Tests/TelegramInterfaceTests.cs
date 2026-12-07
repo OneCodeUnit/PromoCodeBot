@@ -133,7 +133,7 @@ public sealed class TelegramInterfaceTests : IDisposable
 
         Assert.Contains("<code>ALPHA</code> (Asia &lt;Server&gt;)", html);
         Assert.Contains("https://game8.co/item?x=1&amp;y=2", html);
-        Assert.Contains("Energy & Power ×2", WebUtility.HtmlDecode(html));
+        Assert.Contains("🎁 <a href=\"https://game8.co/item?x=1&y=2\">Energy & Power ×2</a>", WebUtility.HtmlDecode(html));
         Assert.Contains("<b>Истекли</b>\n<code>EXPIRED</code>", html);
         Assert.Contains("Game8 says &lt;expired&gt;.", html);
         Assert.DoesNotContain("redemption?code=", html);
@@ -179,49 +179,43 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Null(store.GetNotificationHour(Owner));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SendsARealRewardIconUrlAndFallsBackToTextOnRejectedPhoto(bool rejected)
+    [Fact]
+    public async Task WelcomeRendersARewardWithAnImageAsAnInlineEmojiAndLink()
     {
         var html = await System.IO.File.ReadAllTextAsync(
             Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", "zzz-codes.html"), TestContext.Current.CancellationToken);
         var rewardCode = new Game8PageParser().Parse(html, Pair.SourceUrl).Codes[0];
         Apply(rewardCode);
-        api.RejectPhotos = rejected;
-
         await Callback($"confirm:{Pair.Id}:text");
 
-        var photo = api.Last("sendPhoto");
-        Assert.Equal(rewardCode.Rewards[0].ImageUrl!.AbsoluteUri, photo.Payload.GetProperty("photo").GetString());
-        var caption = photo.Payload.GetProperty("caption").GetString()!;
-        Assert.Contains("<code>3BRINGER1202</code>", caption);
-        Assert.Contains("Polychrome ×120", WebUtility.HtmlDecode(caption));
-        Assert.Equal(rejected ? 1 : 0, api.Count("sendMessage"));
-        if (rejected)
-        {
-            Assert.Equal(caption, Text(api.Last("sendMessage")));
-        }
-
+        var welcome = api.Last("sendMessage");
+        var text = WebUtility.HtmlDecode(Text(welcome));
+        Assert.Contains("<code>3BRINGER1202</code>", text);
+        Assert.Contains("🌈 <a href=\"https://game8.co/games/Zenless-Zone-Zero/archives/460057\">Polychrome ×120</a>", text);
+        Assert.DoesNotContain(rewardCode.Rewards[0].ImageUrl!.AbsoluteUri, text);
+        Assert.True(welcome.Payload.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean());
+        Assert.Equal(1, api.Count("sendMessage"));
+        Assert.Equal(0, api.Count("sendPhoto"));
         Assert.Empty(store.GetDueImmediateDeliveries(10));
     }
 
     [Fact]
-    public async Task RepeatedCatalogButtonDoesNotSendTheSamePhotoAgain()
+    public async Task RepeatedCatalogButtonDoesNotSendTheRemainingCardsAgain()
     {
-        var reward = new PromoCodeReward("Polychrome", 120, null, new Uri("https://img.game8.co/icon.png"));
-        Apply(Code("ALPHA") with { Rewards = [reward] });
+        Apply(Code("ALPHA") with { Note = new string('x', 5000) });
         api.RejectRepeatedEdits = true;
 
         await Callback($"pair:codes:{Pair.Id}");
+        var sent = api.Count("sendMessage");
         await Callback($"pair:codes:{Pair.Id}");
 
         Assert.Equal(2, api.Count("answerCallbackQuery"));
-        Assert.Equal(1, api.Count("sendPhoto"));
+        Assert.True(sent > 0);
+        Assert.Equal(sent, api.Count("sendMessage"));
     }
 
     [Fact]
-    public void CardsSplitLongHtmlWithCompleteTagsAndSkipPhotosWhenTheCaptionWouldBeTooLong()
+    public void CardsSplitLongHtmlWithCompleteTagsAndEmojis()
     {
         var code = Code("ALPHA") with
         {
@@ -234,12 +228,12 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.True(cards.Count > 1);
         Assert.All(cards, card =>
         {
-            Assert.Null(card.PhotoUrl);
-            var parsed = XElement.Parse($"<root>{card.Html}</root>");
+            var parsed = XElement.Parse($"<root>{card}</root>");
             Assert.InRange(parsed.Value.Length, 1, 4096);
             Assert.DoesNotContain("�", parsed.Value);
         });
-        var text = string.Concat(cards.Select(card => XElement.Parse($"<root>{card.Html}</root>").Value));
+        var text = string.Concat(cards.Select(card => XElement.Parse($"<root>{card}</root>").Value));
+        Assert.Contains("🌈 Polychrome ×120", text);
         Assert.EndsWith(code.Note, text);
     }
 
@@ -323,7 +317,6 @@ public sealed class TelegramInterfaceTests : IDisposable
     private sealed class FakeApi : HttpMessageHandler
     {
         public ConcurrentQueue<ApiCall> Calls { get; } = new();
-        public bool RejectPhotos { get; set; }
         public bool RejectRepeatedEdits { get; set; }
         public bool ReturnStartFromPolling { get; set; }
         public TaskCompletionSource SecondPoll { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -369,10 +362,7 @@ public sealed class TelegramInterfaceTests : IDisposable
                 "getMe" => Reply(HttpStatusCode.OK, """
                     {"ok":true,"result":{"id":123,"is_bot":true,"first_name":"Promo","username":"PromoTestBot"}}
                     """),
-                "sendPhoto" when RejectPhotos => Reply(HttpStatusCode.BadRequest, """
-                    {"ok":false,"error_code":400,"description":"Bad Request: failed to get HTTP URL content"}
-                    """),
-                "sendPhoto" or "sendMessage" or "editMessageText" => Reply(HttpStatusCode.OK, """
+                "sendMessage" or "editMessageText" => Reply(HttpStatusCode.OK, """
                     {"ok":true,"result":{"message_id":2,"chat":{"id":9000000001,"type":"private"},"date":1796634000}}
                     """),
                 _ => Reply(HttpStatusCode.OK, """{"ok":true,"result":true}""")

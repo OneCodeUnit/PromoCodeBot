@@ -35,45 +35,26 @@ internal sealed class TelegramMessages(ITelegramBotClient bot)
         }
     }
 
-    public async Task ShowCatalogCardsAsync(ChatTarget target, IReadOnlyList<TelegramCard> cards)
+    public async Task ShowCatalogCardsAsync(ChatTarget target, IReadOnlyList<string> cards)
     {
         if (target.MessageId is not null)
         {
-            var first = cards[0];
-            var useEdit = first.PhotoUrl is null;
-            if (!await MenuAsync(target, useEdit ? first.Html : "Промокоды выбранной пары"))
+            if (!await MenuAsync(target, cards[0]))
             {
                 return;
             }
 
-            if (useEdit)
-            {
-                cards = cards.Skip(1).ToArray();
-            }
+            cards = cards.Skip(1).ToArray();
         }
 
         await SendCardsAsync(target, cards);
     }
 
-    public async Task SendCardsAsync(ChatTarget target, IReadOnlyList<TelegramCard> cards)
+    public async Task SendCardsAsync(ChatTarget target, IReadOnlyList<string> cards)
     {
         foreach (var card in cards)
         {
-            if (card.PhotoUrl is { } photo)
-            {
-                try
-                {
-                    await bot.SendPhoto(target.Id, InputFile.FromUri(photo), caption: card.Html, parseMode: ParseMode.Html,
-                        cancellationToken: target.Token);
-                    continue;
-                }
-                catch (ApiRequestException exception) when (exception.ErrorCode == 400)
-                {
-                    // A rejected photo can fall back to the same caption as text.
-                }
-            }
-
-            await bot.SendMessage(target.Id, card.Html, parseMode: ParseMode.Html, linkPreviewOptions: DisabledPreview,
+            await bot.SendMessage(target.Id, card, parseMode: ParseMode.Html, linkPreviewOptions: DisabledPreview,
                 cancellationToken: target.Token);
         }
     }
