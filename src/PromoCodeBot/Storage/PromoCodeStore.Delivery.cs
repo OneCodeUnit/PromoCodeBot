@@ -126,7 +126,8 @@ public sealed partial class PromoCodeStore
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = transaction.Command(
             """
-            SELECT p.id, MAX(p.next_attempt_utc, COALESCE(d.next_send_utc, 0)) AS due
+            SELECT p.id, MAX(p.next_attempt_utc, COALESCE(d.next_send_utc, 0),
+                             (SELECT telegram_retry_after_utc FROM schedule_settings WHERE id = 1)) AS due
             FROM delivery_plans p JOIN subscriptions s ON s.id = p.subscription_id
             LEFT JOIN delivery_chat_state d ON d.chat_id = s.chat_id
             WHERE COALESCE(d.blocked, 0) = 0 ORDER BY due, p.id LIMIT 1;
@@ -200,11 +201,19 @@ public sealed partial class PromoCodeStore
         transaction.Commit();
     }
 
-    internal void RetryDeliveryPart(DeliveryPart part, DateTimeOffset retryAt, DateTimeOffset nextChatSend)
+    internal void RetryDeliveryPart(DeliveryPart part, DateTimeOffset retryAt, DateTimeOffset nextChatSend, bool global = false)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         ApplyChatCooldown(transaction, part.Subscription.ChatId, nextChatSend);
+        if (global)
+        {
+            using var pause = transaction.Command(
+                "UPDATE schedule_settings SET telegram_retry_after_utc = MAX(telegram_retry_after_utc, $retry) WHERE id = 1;",
+                ("$retry", retryAt.UtcTicks));
+            pause.ExecuteNonQuery();
+        }
+
         using var command = transaction.Command(
             """
             UPDATE delivery_plans SET failures = failures + 1, next_attempt_utc = $retry

@@ -251,6 +251,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     public async Task RateLimitPersistsRetryAfterAndPreventsEarlyAttempts()
     {
         store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
         Apply(Code("ALPHA"));
         api.OverrideSend = _ => FakeApi.Reply(HttpStatusCode.TooManyRequests, """
             {"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":2}}
@@ -275,6 +276,9 @@ public sealed class TelegramInterfaceTests : IDisposable
         clock.Now = due;
         await resumedDelivery.RunOneAsync(token);
         Assert.Equal(2, api.Count("sendMessage"));
+        clock.Now = due.AddMilliseconds(50);
+        await resumedDelivery.RunOneAsync(token);
+        Assert.Equal(Other, api.Last("sendMessage").Payload.GetProperty("chat_id").GetInt64());
         Assert.Null(resumedStore.GetNextDeliveryPlan());
         Assert.Empty(resumedStore.GetDueImmediateDeliveries(10));
     }

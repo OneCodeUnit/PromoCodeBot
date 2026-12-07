@@ -310,6 +310,9 @@ public sealed class SqliteDatabase(string databasePath)
             plan_id INTEGER NOT NULL REFERENCES delivery_plans (id) ON DELETE CASCADE
         );
         CREATE INDEX delivery_jobs_by_plan ON delivery_plan_jobs (plan_id);
+        """,
+        """
+        ALTER TABLE schedule_settings ADD COLUMN telegram_retry_after_utc INTEGER NOT NULL DEFAULT 0;
         """
     ];
 }

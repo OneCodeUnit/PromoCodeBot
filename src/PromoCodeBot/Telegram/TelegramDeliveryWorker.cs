@@ -110,8 +110,7 @@ internal sealed class TelegramDeliveryWorker(
             var attemptedAt = RecordAttempt();
             var seconds = exception.ErrorCode == 429 ? Math.Max(1, exception.Parameters?.RetryAfter ?? 30) : 60;
             var retryAt = attemptedAt.AddSeconds(seconds);
-            nextGlobalSend = retryAt;
-            store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval);
+            store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval, global: true);
             logger.LogWarning("Telegram delivery was deferred with API status {Status}.", exception.ErrorCode);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode is >= 400 and < 500)
