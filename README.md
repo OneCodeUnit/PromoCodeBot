@@ -23,7 +23,7 @@ dotnet test -c Release --no-build
 
 NuGet выбирает свежие стабильные версии в пределах веток `M.*` из `Directory.Packages.props`. Для принудительного пересчёта версий в уже собранном локальном проекте используйте `dotnet restore --force-evaluate`.
 
-Dependabot ежемесячно проверяет обновления NuGet, GitHub Actions и Docker. Проверка образов начнётся после добавления Dockerfile. CI собирает проект и запускает тесты для PR с обновлениями.
+Dependabot ежемесячно проверяет обновления NuGet, GitHub Actions и Docker. CI собирает проект, запускает тесты и проверяет контейнер для PR и push.
 
 ### VS Code
 
@@ -40,7 +40,29 @@ Dependabot ежемесячно проверяет обновления NuGet, G
 
 Каталог каждого сайта хранится в своей таблице общей базы. Миграция переносит существующий каталог Game8 в `codes_game8`. Игры одного сайта используют общую таблицу этого сайта, а подписки, подборки и очередь хранятся в общих таблицах с привязкой к паре.
 
-Compose монтирует весь каталог `/app/data` в том `promocodebot-data`. Скопируйте [.env.example](.env.example) в `.env` и укажите имя готового образа и токен бота. Если меняете путь базы, оставьте файл внутри `/app/data`, чтобы том сохранял базу и служебные файлы SQLite.
+Compose монтирует весь каталог `/app/data` в том `promocodebot-data`. Если меняете путь базы, оставьте файл внутри `/app/data`, чтобы том сохранял базу и служебные файлы SQLite.
+
+## Запуск через Docker Compose
+
+1. Создайте бота командой `/newbot` у [BotFather](https://t.me/BotFather) и сохраните выданный токен.
+2. Скопируйте [.env.example](.env.example) в локальный `.env`. В `TELEGRAM_BOT_TOKEN` укажите токен, а в `PROMOCODEBOT_IMAGE` — опубликованный образ, например `ghcr.io/<owner>/promocodebot:latest`.
+3. При необходимости задайте `PROMOCODEBOT_DATABASE_PATH`, `PROMOCODEBOT_CHECK_TIME` в формате `HH:mm` и `PROMOCODEBOT_TIME_ZONE` как идентификатор часового пояса, например `Europe/Moscow`. Значения по умолчанию приведены в примере.
+
+Запустите один экземпляр Worker.
+
+```sh
+docker compose pull
+docker compose up -d
+docker compose logs -f bot
+```
+
+Для обновления повторите `docker compose pull` и `docker compose up -d`. Если используете фиксированный тег версии, сначала замените его в `.env`. Compose подключит тот же том с базой. Команда `docker compose down -v` удаляет том вместе с базой.
+
+Для локальной сборки выполните `docker build --pull --tag promocodebot:local .`, укажите `PROMOCODEBOT_IMAGE=promocodebot:local` и запустите `docker compose up -d --pull never`.
+
+### Публикация в GHCR
+
+GitHub Actions публикует проверенный образ Linux amd64 после push релизного тега. Например, `v1.2.3` публикует `1.2.3`, `sha-<полный SHA коммита>` и `latest` в `ghcr.io/<owner>/<repo>`. Предварительный тег `v1.2.3-rc.1` публикует `1.2.3-rc.1` и тег SHA. Для скачивания закрытого пакета предварительно авторизуйте Docker в GHCR.
 
 ## Расписание
 

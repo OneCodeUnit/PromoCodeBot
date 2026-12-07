@@ -1,0 +1,9 @@
+**
+!Directory.Build.props
+!Directory.Packages.props
+!src/
+!src/PromoCodeBot/
+!src/PromoCodeBot/**
+**/bin
+**/obj
+**/.env*

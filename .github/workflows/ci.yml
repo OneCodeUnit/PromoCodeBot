@@ -10,6 +10,9 @@ permissions:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    outputs:
+      release-version: ${{ steps.release.outputs.version }}
+      revision: ${{ steps.release.outputs.revision }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -20,3 +23,81 @@ jobs:
       - run: dotnet restore
       - run: dotnet build -c Release --no-restore
       - run: dotnet test -c Release --no-build
+      - name: Build Linux container
+        shell: bash
+        run: |
+          docker build --pull --platform linux/amd64 --tag promocodebot:ci \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" .
+      - name: Start the container as non-root with a fresh volume
+        shell: bash
+        run: |
+          volume=$(docker volume create)
+          trap 'docker volume rm "$volume"' EXIT
+          docker run --rm --network none --mount "type=volume,source=$volume,target=/app/data" \
+            --entrypoint /bin/sh promocodebot:ci -ec '
+              test "$(id -u)" -ne 0
+              test -w /app/data
+              result=0
+              timeout --kill-after=5s 10s dotnet PromoCodeBot.dll || result=$?
+              test "$result" -eq 124
+              test -s /app/data/promocodebot.db
+            '
+      - name: Select a release tag
+        id: release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: bash
+        run: |
+          number='(0|[1-9][0-9]*)'
+          identifier='(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
+          pattern="^v$number\\.$number\\.$number(-$identifier(\\.$identifier)*)?$"
+          version=${GITHUB_REF_NAME#v}
+          if [[ $GITHUB_REF_NAME =~ $pattern && ${#version} -le 128 ]]; then
+            printf 'version=%s\nrevision=%s\n' "$version" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save the checked container
+        if: steps.release.outputs.version != ''
+        shell: bash
+        run: docker save promocodebot:ci | gzip -1 > "$RUNNER_TEMP/promocodebot-image.tar.gz"
+      - uses: actions/upload-artifact@v7
+        if: steps.release.outputs.version != ''
+        with:
+          name: promocodebot-container
+          path: ${{ runner.temp }}/promocodebot-image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: needs.build-and-test.outputs.release-version != ''
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: promocodebot-container
+          path: ${{ runner.temp }}
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the checked image
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-and-test.outputs.release-version }}
+          REVISION: ${{ needs.build-and-test.outputs.revision }}
+        run: |
+          docker load --input "$RUNNER_TEMP/promocodebot-image.tar.gz"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=("$VERSION" "sha-$REVISION")
+          if [[ $VERSION != *-* ]]; then
+            tags+=("latest")
+          fi
+          for tag in "${tags[@]}"; do
+            docker tag promocodebot:ci "$image:$tag"
+            docker push "$image:$tag"
+          done

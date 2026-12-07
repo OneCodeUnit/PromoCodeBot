@@ -1,6 +1,7 @@
 services:
   bot:
     image: "${PROMOCODEBOT_IMAGE:?Set PROMOCODEBOT_IMAGE}"
+    restart: unless-stopped
     environment:
       Storage__DatabasePath: "${PROMOCODEBOT_DATABASE_PATH:-/app/data/promocodebot.db}"
       Schedule__CheckTime: "${PROMOCODEBOT_CHECK_TIME:-09:00}"
