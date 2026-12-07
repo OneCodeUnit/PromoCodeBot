@@ -25,6 +25,15 @@ NuGet выбирает свежие стабильные версии в пре�
 
 Dependabot ежемесячно проверяет обновления NuGet, GitHub Actions и Docker. Проверка образов начнётся после добавления Dockerfile. CI собирает проект и запускает тесты для PR с обновлениями.
 
+### VS Code
+
+Откройте корень репозитория в VS Code с расширением C# и SDK .NET 11. В меню **Run and Debug** доступны два профиля.
+
+- **PromoCodeBot: без Telegram** запускает Worker без подключения к Telegram.
+- **PromoCodeBot: с Telegram (.env)** использует `TELEGRAM_BOT_TOKEN`, `PROMOCODEBOT_CHECK_TIME` и `PROMOCODEBOT_TIME_ZONE` из локального `.env`. Если файла ещё нет, скопируйте [.env.example](.env.example). Для тестового токена запускайте только один экземпляр Worker.
+
+Нажмите **F5** для отладки или **Ctrl+F5** для запуска выбранного профиля без отладчика. Оба профиля используют отдельную локальную базу `.local/data/promocodebot.db`. В **Tasks: Run Task** доступны сборка Debug, тесты и запуск без Telegram.
+
 ## Хранение данных
 
 При запуске Worker применяет миграции SQLite. Путь базы по умолчанию — `/app/data/promocodebot.db`. Для локального запуска задайте переменную `Storage__DatabasePath` с путём в доступном для записи каталоге.

@@ -1,0 +1,41 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "PromoCodeBot: сборка Debug",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "PromoCodeBot.slnx", "--configuration", "Debug"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "PromoCodeBot: тесты",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["test", "PromoCodeBot.slnx", "--configuration", "Debug"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "PromoCodeBot: запуск без Telegram",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["run", "--project", "src/PromoCodeBot/PromoCodeBot.csproj", "--", "--Telegram:Token="],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "DOTNET_ENVIRONMENT": "Development",
+          "Storage__DatabasePath": "${workspaceFolder}/.local/data/promocodebot.db"
+        }
+      },
+      "problemMatcher": "$msCompile"
+    }
+  ]
+}

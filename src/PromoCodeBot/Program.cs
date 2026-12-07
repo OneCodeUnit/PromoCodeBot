@@ -8,8 +8,10 @@ using PromoCodeBot.Telegram;
 using Telegram.Bot;
 
 var builder = Host.CreateApplicationBuilder(args);
-var checkTime = TimeOnly.ParseExact(builder.Configuration["Schedule:CheckTime"] ?? "09:00", "HH:mm", CultureInfo.InvariantCulture);
-var timeZone = TimeZoneInfo.FindSystemTimeZoneById(builder.Configuration["Schedule:TimeZone"] ?? "Europe/Moscow");
+var config = builder.Configuration;
+var checkTime = TimeOnly.ParseExact(config["Schedule:CheckTime"] ?? config["PROMOCODEBOT_CHECK_TIME"] ?? "09:00",
+    "HH:mm", CultureInfo.InvariantCulture);
+var timeZone = TimeZoneInfo.FindSystemTimeZoneById(config["Schedule:TimeZone"] ?? config["PROMOCODEBOT_TIME_ZONE"] ?? "Europe/Moscow");
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(timeZone);
@@ -24,7 +26,7 @@ builder.Services.AddSingleton<Game8PageParser>();
 builder.Services.AddSingleton<ScheduledGame8Check>();
 builder.Services.AddHostedService<Worker>();
 
-if (builder.Configuration["Telegram:Token"] is { } token && !string.IsNullOrWhiteSpace(token))
+if ((config["Telegram:Token"] ?? config["TELEGRAM_BOT_TOKEN"]) is { } token && !string.IsNullOrWhiteSpace(token))
 {
     builder.Services.AddHttpClient("Telegram", client => client.Timeout = TimeSpan.FromSeconds(110)).RemoveAllLoggers();
     builder.Services.AddSingleton<ITelegramBotClient>(services => new TelegramBotClient(

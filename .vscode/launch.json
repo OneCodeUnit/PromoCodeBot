@@ -1,0 +1,33 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "PromoCodeBot: без Telegram",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "PromoCodeBot: сборка Debug",
+      "program": "${workspaceFolder}/src/PromoCodeBot/bin/Debug/net11.0/PromoCodeBot.dll",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": ["--Telegram:Token="],
+      "env": {
+        "DOTNET_ENVIRONMENT": "Development",
+        "Storage__DatabasePath": "${workspaceFolder}/.local/data/promocodebot.db"
+      }
+    },
+    {
+      "name": "PromoCodeBot: с Telegram (.env)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "PromoCodeBot: сборка Debug",
+      "program": "${workspaceFolder}/src/PromoCodeBot/bin/Debug/net11.0/PromoCodeBot.dll",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "envFile": "${workspaceFolder}/.env",
+      "env": {
+        "DOTNET_ENVIRONMENT": "Development",
+        "Storage__DatabasePath": "${workspaceFolder}/.local/data/promocodebot.db"
+      }
+    }
+  ]
+}
