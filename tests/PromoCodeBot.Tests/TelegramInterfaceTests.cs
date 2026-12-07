@@ -453,11 +453,13 @@ public sealed class TelegramInterfaceTests : IDisposable
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cancellation.CancelAfter(TimeSpan.FromSeconds(10));
         api.ReturnStartFromPolling = true;
+        api.FailFirstGetMe = true;
         using var worker = new TelegramWorker(bot, updates, clock, NullLogger<TelegramWorker>.Instance);
         await worker.StartAsync(cancellation.Token);
         try
         {
             await api.SecondPoll.Task.WaitAsync(cancellation.Token);
+            Assert.Equal(2, api.Count("getMe"));
             var commands = api.Last("setMyCommands").Payload.GetProperty("commands").EnumerateArray()
                 .Select(command => command.GetProperty("command").GetString());
             Assert.Equal(["start", "subscribe", "subscriptions", "unsubscribe", "codes", "new", "notifications"], commands);
@@ -543,6 +545,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         public ConcurrentQueue<ApiCall> Calls { get; } = new();
         public bool RejectRepeatedEdits { get; set; }
         public Func<ApiCall, HttpResponseMessage?>? OverrideSend { get; set; }
+        public bool FailFirstGetMe { get; set; }
         public bool ReturnStartFromPolling { get; set; }
         public TaskCompletionSource SecondPoll { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int polls;
@@ -558,6 +561,11 @@ public sealed class TelegramInterfaceTests : IDisposable
             using var json = JsonDocument.Parse(body);
             var call = new ApiCall(method, json.RootElement.Clone());
             Calls.Enqueue(call);
+            if (method == "getMe" && FailFirstGetMe && Count(method) == 1)
+            {
+                throw new HttpRequestException("Temporary network outage");
+            }
+
             if (method == "sendMessage" && OverrideSend?.Invoke(call) is { } overridden)
             {
                 return overridden;

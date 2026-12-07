@@ -47,7 +47,7 @@ internal sealed class TelegramWorker(
                     exception.ErrorCode);
                 return;
             }
-            catch (Exception exception) when (exception is HttpRequestException or ApiRequestException or OperationCanceledException)
+            catch (Exception exception) when (exception is HttpRequestException or RequestException or OperationCanceledException)
             {
                 await ReportAndWaitAsync(exception, stoppingToken);
             }
