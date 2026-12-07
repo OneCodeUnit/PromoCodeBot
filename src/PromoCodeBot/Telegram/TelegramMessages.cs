@@ -35,26 +35,23 @@ internal sealed class TelegramMessages(ITelegramBotClient bot)
         }
     }
 
-    public async Task ShowCatalogCardsAsync(ChatTarget target, IReadOnlyList<string> cards)
+    public async Task ShowCatalogCardsAsync(ChatTarget target, IReadOnlyList<string> cards, InlineKeyboardMarkup keyboard)
     {
+        var firstUnsent = 0;
         if (target.MessageId is not null)
         {
-            if (!await MenuAsync(target, cards[0]))
+            if (!await MenuAsync(target, cards[0], cards.Count == 1 ? keyboard : null))
             {
                 return;
             }
 
-            cards = cards.Skip(1).ToArray();
+            firstUnsent = 1;
         }
 
-        await SendCardsAsync(target, cards);
-    }
-
-    public async Task SendCardsAsync(ChatTarget target, IReadOnlyList<string> cards)
-    {
-        foreach (var card in cards)
+        for (var index = firstUnsent; index < cards.Count; index++)
         {
-            await SendTextAsync(target.Id, card, target.Token);
+            var markup = index == cards.Count - 1 ? keyboard : null;
+            await MenuAsync(target with { MessageId = null }, cards[index], markup);
         }
     }
 

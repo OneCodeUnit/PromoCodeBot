@@ -75,6 +75,40 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal(5, api.Count("answerCallbackQuery"));
     }
 
+    [Theory]
+    [InlineData("/subscribe")]
+    [InlineData("/subscriptions")]
+    public async Task SignupBackReturnsThroughEachStepAndCancelLeavesNoSubscription(string entry)
+    {
+        await Command(entry);
+        var fromSubscriptions = entry == "/subscriptions";
+        var action = fromSubscriptions ? "subscribe-list" : "subscribe";
+        var parent = fromSubscriptions ? "subscriptions" : "menu";
+        if (fromSubscriptions)
+        {
+            await Callback(ButtonData(api.Last("sendMessage"), "Подписаться"));
+        }
+
+        await Callback($"game:{action}:{Pair.Id}");
+        await Callback($"pair:{action}:{Pair.Id}");
+        var pick = ButtonData(api.Last("editMessageText"), "Ссылка");
+        await Callback(pick);
+        Assert.Equal($"pair:{action}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Назад"));
+        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
+        Assert.Equal($"game:{action}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Назад"));
+        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
+        Assert.Equal(action, ButtonData(api.Last("editMessageText"), "Назад"));
+        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
+        Assert.Equal(parent, ButtonData(api.Last("editMessageText"), "Назад"));
+
+        await Callback($"pair:{action}:{Pair.Id}");
+        await Callback(pick);
+        Assert.Equal(parent, ButtonData(api.Last("editMessageText"), "Отмена"));
+        await Callback(ButtonData(api.Last("editMessageText"), "Отмена"));
+        Assert.Empty(store.GetSubscriptions(Owner));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
+    }
+
     [Fact]
     public async Task WelcomeExplainsMissingAndSuccessfullyEmptyCatalogs()
     {
@@ -96,6 +130,7 @@ public sealed class TelegramInterfaceTests : IDisposable
 
         await Callback($"delete:{Pair.Id}:{subscription.Id}", chat: Other);
         await Callback($"delete:{Pair.Id}:{subscription.Id}", sender: Other);
+        await Callback($"confirm-delete:{Pair.Id}:{subscription.Id}", chat: Other);
         await Callback($"set:unknown-source:{subscription.Id}:text");
         Assert.Equal(subscription, Assert.Single(store.GetSubscriptions(Owner)));
         Assert.Contains("личном чате", Text(api.Calls.First(call => call.Method == "answerCallbackQuery" &&
@@ -103,16 +138,25 @@ public sealed class TelegramInterfaceTests : IDisposable
 
         await Callback($"format:{Pair.Id}:{subscription.Id}");
         Assert.Contains($"set:{Pair.Id}:{subscription.Id}:text", Buttons(api.Last("editMessageText")));
+        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
+        Assert.Equal(subscription, Assert.Single(store.GetSubscriptions(Owner)));
+        await Callback($"format:{Pair.Id}:{subscription.Id}");
         await Callback($"set:{Pair.Id}:{subscription.Id}:text");
         Assert.Equal(SubscriptionFormat.Text, Assert.Single(store.GetSubscriptions(Owner)).Format);
         Assert.Single(store.GetDueImmediateDeliveries(10));
         await Command("/unsubscribe");
-        Assert.Contains($"delete:{Pair.Id}:{subscription.Id}", Buttons(api.Last("sendMessage")));
-        await Callback($"delete:{Pair.Id}:{subscription.Id}");
+        Assert.Contains($"delete-list:{Pair.Id}:{subscription.Id}", Buttons(api.Last("sendMessage")));
+        await Callback($"delete-list:{Pair.Id}:{subscription.Id}");
+        Assert.Equal("unsubscribe", ButtonData(api.Last("editMessageText"), "Назад"));
+        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
+        Assert.Single(store.GetSubscriptions(Owner));
+        Assert.Single(store.GetDueImmediateDeliveries(10));
+        await Callback($"delete-list:{Pair.Id}:{subscription.Id}");
+        await Callback(ButtonData(api.Last("editMessageText"), "Отписаться"));
         Assert.Empty(store.GetSubscriptions(Owner));
         Assert.Empty(store.GetDueImmediateDeliveries(10));
         var replacement = store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link).Subscription;
-        await Callback($"delete:{Pair.Id}:{subscription.Id}");
+        await Callback($"confirm-delete:{Pair.Id}:{subscription.Id}");
         Assert.Equal(replacement, Assert.Single(store.GetSubscriptions(Owner)));
     }
 
@@ -142,6 +186,9 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.DoesNotContain("redemption?code=", html);
         Assert.Contains("07.12.2026 12:00", html);
         Assert.Equal(0, api.Count("sendPhoto"));
+        Assert.Equal($"game:codes:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Назад"));
+        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
+        Assert.Contains($"pair:codes:{Pair.Id}", Buttons(api.Last("editMessageText")));
     }
 
     [Fact]
@@ -163,6 +210,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Contains("Подборка от 07.12.2026 12:00 Europe/Moscow утратила актуальность", text);
         Assert.DoesNotContain("ALPHA", text);
         Assert.DoesNotContain("STREAM", text);
+        Assert.Equal("menu", ButtonData(api.Last("sendMessage"), "Назад"));
     }
 
     [Fact]
@@ -244,6 +292,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal(2, api.Count("answerCallbackQuery"));
         Assert.True(sent > 0);
         Assert.Equal(sent, api.Count("sendMessage"));
+        Assert.Equal($"game:codes:{Pair.Id}", ButtonData(api.Last("sendMessage"), "Назад"));
     }
 
     [Fact]
@@ -551,6 +600,12 @@ public sealed class TelegramInterfaceTests : IDisposable
     private static string?[] Buttons(ApiCall call) =>
         call.Payload.GetProperty("reply_markup").GetProperty("inline_keyboard").EnumerateArray()
             .SelectMany(row => row.EnumerateArray()).Select(button => button.GetProperty("callback_data").GetString()).ToArray();
+
+    private static string ButtonData(ApiCall call, string label) =>
+        call.Payload.GetProperty("reply_markup").GetProperty("inline_keyboard").EnumerateArray()
+            .SelectMany(row => row.EnumerateArray())
+            .Single(button => button.GetProperty("text").GetString() == label)
+            .GetProperty("callback_data").GetString()!;
 
     public void Dispose()
     {
