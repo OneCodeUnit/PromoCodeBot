@@ -23,6 +23,7 @@ namespace PromoCodeBot.Tests;
 
 public sealed class TelegramInterfaceTests : IDisposable
 {
+    private const string DatabaseKey = "promocodebot-telegram-test-key";
     private const long Owner = 9_000_000_001;
     private const long Other = 9_000_000_002;
     private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
@@ -38,7 +39,7 @@ public sealed class TelegramInterfaceTests : IDisposable
 
     public TelegramInterfaceTests()
     {
-        var database = new SqliteDatabase(path);
+        var database = new SqliteDatabase(path, DatabaseKey);
         database.Initialize(Moscow, Pair);
         store = new PromoCodeStore(database, clock, Moscow);
         http = new HttpClient(api);
@@ -248,7 +249,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal(20, reopened.GetNotificationHour(Other));
         Assert.Equal(Other, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Subscription.ChatId);
 
-        using var connection = new SqliteDatabase(path).Open();
+        using var connection = new SqliteDatabase(path, DatabaseKey).Open();
         using var state = connection.CreateCommand();
         state.CommandText = "SELECT COUNT(*) FROM delivery_chat_state WHERE chat_id = $chat;";
         state.Parameters.AddWithValue("$chat", Owner);
@@ -667,7 +668,7 @@ public sealed class TelegramInterfaceTests : IDisposable
 
     private PromoCodeStore ReopenStore()
     {
-        var database = new SqliteDatabase(path);
+        var database = new SqliteDatabase(path, DatabaseKey);
         database.Initialize(Moscow, Pair);
         return new PromoCodeStore(database, clock, Moscow);
     }
@@ -715,7 +716,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     public void Dispose()
     {
         http.Dispose();
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, ForeignKeys = true }.ToString());
+        using var connection = new SqliteDatabase(path, DatabaseKey).CreateConnection();
         SqliteConnection.ClearPool(connection);
         System.IO.File.Delete(path);
         System.IO.File.Delete(path + "-wal");

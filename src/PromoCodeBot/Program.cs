@@ -13,6 +13,17 @@ var config = builder.Configuration;
 var checkTime = TimeOnly.ParseExact(config["Schedule:CheckTime"] ?? config["PROMOCODEBOT_CHECK_TIME"] ?? "09:00",
     "HH:mm", CultureInfo.InvariantCulture);
 var timeZone = TimeZoneInfo.FindSystemTimeZoneById(config["Schedule:TimeZone"] ?? config["PROMOCODEBOT_TIME_ZONE"] ?? "Europe/Moscow");
+var databaseKeyFile = config["Storage:DatabaseKeyFile"];
+if (string.IsNullOrWhiteSpace(databaseKeyFile))
+{
+    throw new InvalidOperationException("Set Storage__DatabaseKeyFile to the file containing the SQLCipher key.");
+}
+
+var databaseKey = File.ReadAllText(databaseKeyFile).TrimEnd('\r', '\n');
+if (string.IsNullOrWhiteSpace(databaseKey))
+{
+    throw new InvalidOperationException("The file configured by Storage__DatabaseKeyFile must contain a SQLCipher key.");
+}
 
 if (config["Logging:FilePath"] is { } logPath && !string.IsNullOrWhiteSpace(logPath))
 {
@@ -29,7 +40,7 @@ builder.Services.AddSingleton(timeZone);
 builder.Services.AddSingleton(services => DailyCheckSchedule.WithJitter(
     checkTime, timeZone, services.GetRequiredService<SqliteDatabase>().ReadScheduleSeed()));
 builder.Services.AddSingleton(PromoCodePair.ZenlessZoneZeroGame8);
-builder.Services.AddSingleton(new SqliteDatabase(builder.Configuration["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath));
+builder.Services.AddSingleton(new SqliteDatabase(config["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath, databaseKey));
 builder.Services.AddSingleton<PromoCodeStore>();
 builder.Services.AddSingleton<HourlyNotificationQueue>();
 builder.Services.AddHttpClient<Game8PageClient>(client =>

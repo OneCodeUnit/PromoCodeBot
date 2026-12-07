@@ -29,7 +29,7 @@ jobs:
           docker build --pull --platform linux/amd64 --tag promocodebot:ci \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" .
-      - name: Start the container as non-root with a fresh volume
+      - name: Start the container as non-root and check the encrypted database
         shell: bash
         run: |
           volume=$(docker volume create)
@@ -38,10 +38,13 @@ jobs:
             --entrypoint /bin/sh promocodebot:ci -ec '
               test "$(id -u)" -ne 0
               test -w /app/data
+              export Storage__DatabaseKeyFile=$(mktemp)
+              head -c 32 /dev/urandom | base64 > "$Storage__DatabaseKeyFile"
               result=0
               timeout --kill-after=5s 10s dotnet PromoCodeBot.dll || result=$?
               test "$result" -eq 124
               test -s /app/data/promocodebot.db
+              test "$(head -c 15 /app/data/promocodebot.db | od -An -tx1)" != " 53 51 4c 69 74 65 20 66 6f 72 6d 61 74 20 33"
             '
       - name: Select a release tag
         id: release

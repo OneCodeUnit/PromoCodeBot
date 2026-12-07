@@ -8,6 +8,7 @@ namespace PromoCodeBot.Tests;
 
 public sealed class PromoCodeStoreTests : IDisposable
 {
+    private const string DatabaseKey = "promocodebot-store-test-key";
     private const string Pair = "zzz-game8";
     private const string OtherPair = "other-game8";
     private const long Chat = 9_000_000_001;
@@ -23,9 +24,42 @@ public sealed class PromoCodeStoreTests : IDisposable
 
     public PromoCodeStoreTests()
     {
-        database = new SqliteDatabase(path);
+        database = new SqliteDatabase(path, DatabaseKey);
         database.Initialize(Moscow, Game8, OtherGame);
         store = new PromoCodeStore(database, clock, Moscow);
+    }
+
+    [Fact]
+    public void DatabaseRequiresTheCorrectKeyAndHasNoPlaintextSqliteHeader()
+    {
+        var seed = database.ReadScheduleSeed();
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            Span<byte> header = stackalloc byte[16];
+            file.ReadExactly(header);
+            Assert.False(header.SequenceEqual("SQLite format 3\0"u8));
+        }
+
+        foreach (var password in new[] { "", "wrong-test-key" })
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+                Password = password
+            }.ToString());
+            var error = Assert.Throws<SqliteException>(() =>
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT jitter_seed FROM schedule_settings;";
+                command.ExecuteScalar();
+            });
+            Assert.Equal(26, error.SqliteErrorCode);
+        }
+
+        Assert.Equal(seed, database.ReadScheduleSeed());
     }
 
     [Fact]
@@ -401,7 +435,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(store.RecordCheckFailure(Pair, nextDay, 1, retryAt, "Game8 returned HTTP 202."));
         Assert.False(store.RecordCheckFailure(Pair, nextDay, 1, retryAt.AddHours(1), "Stale failure"));
 
-        var reopenedDatabase = new SqliteDatabase(path);
+        var reopenedDatabase = new SqliteDatabase(path, DatabaseKey);
         reopenedDatabase.Initialize(Moscow, Game8, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
@@ -488,8 +522,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
     private object? ReadScalar(string sql)
     {
-        using var connection = new SqliteConnection(ConnectionString);
-        connection.Open();
+        using var connection = database.Open();
         using var command = connection.CreateCommand();
         command.CommandText = sql;
         return command.ExecuteScalar();
@@ -514,8 +547,6 @@ public sealed class PromoCodeStoreTests : IDisposable
         PRAGMA user_version = 2;
         """);
 
-    private string ConnectionString => new SqliteConnectionStringBuilder { DataSource = path, ForeignKeys = true }.ToString();
-
     private DateOnly AdvanceDay()
     {
         clock.Now = clock.Now.AddDays(1);
@@ -534,7 +565,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
     public void Dispose()
     {
-        using var connection = new SqliteConnection(ConnectionString);
+        using var connection = database.CreateConnection();
         SqliteConnection.ClearPool(connection);
         File.Delete(path);
         File.Delete(path + "-wal");

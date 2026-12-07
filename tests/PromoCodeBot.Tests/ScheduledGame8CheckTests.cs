@@ -11,6 +11,7 @@ namespace PromoCodeBot.Tests;
 
 public sealed class ScheduledGame8CheckTests : IDisposable
 {
+    private const string DatabaseKey = "promocodebot-schedule-test-key";
     private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private static readonly DailyCheckSchedule Schedule = new(new TimeOnly(9, 0), Moscow, (_, _) => TimeSpan.Zero);
@@ -113,14 +114,14 @@ public sealed class ScheduledGame8CheckTests : IDisposable
     [Fact]
     public void ReopeningTheSameDatabaseKeepsTheNextJitteredSlot()
     {
-        var database = new SqliteDatabase(path);
+        var database = new SqliteDatabase(path, DatabaseKey);
         Assert.True(store.ApplySnapshot(Pair.Id, new DateOnly(2026, 12, 7), 1, new PromoCodeSnapshot([], null)));
         var seed = database.ReadScheduleSeed();
         var first = DailyCheckSchedule.WithJitter(new TimeOnly(9, 0), Moscow, seed);
         var next = first.Next(Pair.Id, store.GetLatestCheck(Pair.Id), clock.Now);
 
         var reopenedStore = OpenStore();
-        var reopenedDatabase = new SqliteDatabase(path);
+        var reopenedDatabase = new SqliteDatabase(path, DatabaseKey);
         var reopenedSeed = reopenedDatabase.ReadScheduleSeed();
         var restarted = DailyCheckSchedule.WithJitter(new TimeOnly(9, 0), Moscow, reopenedSeed);
 
@@ -290,7 +291,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
 
     private PromoCodeStore OpenStore()
     {
-        var database = new SqliteDatabase(path);
+        var database = new SqliteDatabase(path, DatabaseKey);
         database.Initialize(Moscow, Pair);
         return new PromoCodeStore(database, clock, Moscow);
     }
@@ -311,11 +312,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
 
     public void Dispose()
     {
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            ForeignKeys = true
-        }.ToString());
+        using var connection = new SqliteDatabase(path, DatabaseKey).CreateConnection();
         SqliteConnection.ClearPool(connection);
         File.Delete(path);
         File.Delete(path + "-wal");

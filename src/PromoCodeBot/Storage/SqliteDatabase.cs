@@ -4,16 +4,38 @@ using PromoCodeBot.Scheduling;
 
 namespace PromoCodeBot.Storage;
 
-public sealed class SqliteDatabase(string databasePath)
+public sealed class SqliteDatabase
 {
     public const string DefaultPath = "/app/data/promocodebot.db";
 
-    private readonly string path = Path.GetFullPath(databasePath);
+    private readonly string path;
+    private readonly string connectionString;
+
+    public SqliteDatabase(string databasePath, string databaseKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseKey);
+        path = Path.GetFullPath(databasePath);
+        connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            ForeignKeys = true,
+            Password = databaseKey
+        }.ToString();
+    }
 
     public void Initialize(TimeZoneInfo timeZone, params PromoCodePair[] pairs)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var connection = Open();
+        using (var cipher = connection.CreateCommand())
+        {
+            cipher.CommandText = "PRAGMA cipher_version;";
+            if (cipher.ExecuteScalar() is not string { Length: > 0 })
+            {
+                throw new InvalidOperationException("SQLCipher is required to initialize the PromoCodeBot database.");
+            }
+        }
+
         using (var wal = connection.CreateCommand())
         {
             wal.CommandText = "PRAGMA journal_mode = WAL;";
@@ -97,11 +119,7 @@ public sealed class SqliteDatabase(string databasePath)
 
     internal SqliteConnection Open()
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            ForeignKeys = true
-        }.ToString());
+        var connection = CreateConnection();
 
         try
         {
@@ -114,6 +132,8 @@ public sealed class SqliteDatabase(string databasePath)
             throw;
         }
     }
+
+    internal SqliteConnection CreateConnection() => new(connectionString);
 
     internal static string CodesTable(SqliteTransaction transaction, string pairId)
     {

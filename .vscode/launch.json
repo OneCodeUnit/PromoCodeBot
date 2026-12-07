@@ -12,7 +12,8 @@
       "args": ["--Telegram:Token="],
       "env": {
         "DOTNET_ENVIRONMENT": "Development",
-        "Storage__DatabasePath": "${workspaceFolder}/.local/data/promocodebot.db"
+        "Storage__DatabasePath": "${workspaceFolder}/.local/data/promocodebot.db",
+        "Storage__DatabaseKeyFile": "${workspaceFolder}/.local/secrets/database-key"
       }
     },
     {
@@ -26,7 +27,8 @@
       "envFile": "${workspaceFolder}/.env",
       "env": {
         "DOTNET_ENVIRONMENT": "Development",
-        "Storage__DatabasePath": "${workspaceFolder}/.local/data/promocodebot.db"
+        "Storage__DatabasePath": "${workspaceFolder}/.local/data/promocodebot.db",
+        "Storage__DatabaseKeyFile": "${workspaceFolder}/.local/secrets/database-key"
       }
     }
   ]

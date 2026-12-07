@@ -34,19 +34,34 @@ Dependabot ежемесячно проверяет обновления NuGet, G
 
 Нажмите **F5** для отладки или **Ctrl+F5** для запуска выбранного профиля без отладчика. Оба профиля используют отдельную локальную базу `.local/data/promocodebot.db`. В **Tasks: Run Task** доступны сборка Debug, тесты и запуск без Telegram.
 
+Перед первым запуском из VS Code создайте ключ в `.local/secrets/database-key`. В PowerShell выполните из корня проекта:
+
+```powershell
+New-Item -ItemType Directory -Force .local/secrets | Out-Null
+if (-not (Test-Path -LiteralPath .local/secrets/database-key)) {
+    $promoCodeBotKeyBytes = New-Object byte[] 32
+    $promoCodeBotRandom = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $promoCodeBotRandom.GetBytes($promoCodeBotKeyBytes) } finally { $promoCodeBotRandom.Dispose() }
+    [Convert]::ToBase64String($promoCodeBotKeyBytes) | Set-Content -Encoding ascii .local/secrets/database-key
+}
+```
+
 ## Хранение данных
 
-При запуске Worker применяет миграции SQLite. Путь базы по умолчанию — `/app/data/promocodebot.db`. Для локального запуска задайте переменную `Storage__DatabasePath` с путём в доступном для записи каталоге.
+Worker создаёт базу с шифрованием SQLCipher и применяет миграции схемы. Путь базы по умолчанию — `/app/data/promocodebot.db`. Для запуска вне Compose и VS Code задайте `Storage__DatabaseKeyFile` с путём к файлу ключа и `Storage__DatabasePath` с путём к базе в доступном для записи каталоге.
+
+Для первого запуска укажите новый путь к базе. Пробная интеграция использует открытый пакет `SQLitePCLRaw.bundle_e_sqlcipher`, который больше не поддерживается. Незашифрованные базы автоматически не конвертируются. Сохраните тот же ключ для всех запусков с этой базой. Храните ключ и его резервную копию отдельно от базы и её резервных копий.
 
 Каталог каждого сайта хранится в своей таблице общей базы. Миграция переносит существующий каталог Game8 в `codes_game8`. Игры одного сайта используют общую таблицу этого сайта, а подписки, подборки и очередь хранятся в общих таблицах с привязкой к паре.
 
-Compose монтирует весь каталог `/app/data` в том `<имя проекта>_data`. Для отдельных экземпляров задайте разные имена проектов через `docker compose -p <имя>` или `COMPOSE_PROJECT_NAME`. При обновлении установки, использующей прежний том `promocodebot-data`, до первого `docker compose up` добавьте в `.env` строку `PROMOCODEBOT_DATA_VOLUME=promocodebot-data`. Тогда обновлённый бот откроет существующую SQLite со всеми подписками. Если меняете путь базы, оставьте файл внутри `/app/data`, чтобы том сохранял базу и служебные файлы SQLite.
+Compose монтирует весь каталог `/app/data` в том `<имя проекта>_data`. Для отдельных экземпляров задайте разные имена проектов через `docker compose -p <имя>` или `COMPOSE_PROJECT_NAME`. Переменная `PROMOCODEBOT_DATA_VOLUME` позволяет подключить именованный том с существующей зашифрованной базой. Если меняете путь базы, оставьте файл внутри `/app/data`, чтобы том сохранял базу и служебные файлы SQLite.
 
 ## Запуск через Docker Compose
 
 1. Создайте бота командой `/newbot` у [BotFather](https://t.me/BotFather) и сохраните выданный токен.
 2. Скопируйте [.env.example](.env.example) в локальный `.env`. В `TELEGRAM_BOT_TOKEN` укажите токен, а в `PROMOCODEBOT_IMAGE` — опубликованный образ, например `ghcr.io/<owner>/promocodebot:latest`.
-3. При необходимости задайте `PROMOCODEBOT_DATABASE_PATH`, `PROMOCODEBOT_CHECK_TIME` в формате `HH:mm` и `PROMOCODEBOT_TIME_ZONE` как идентификатор часового пояса, например `Europe/Moscow`. Значения по умолчанию приведены в примере.
+3. Сгенерируйте случайный ключ, например командой `openssl rand -hex 32`, и сохраните его в `PROMOCODEBOT_DATABASE_KEY` в закрытом `.env` на хосте. Compose передаст ключ контейнеру как файл секрета `/run/secrets/database_key` вне тома `/app/data`.
+4. При необходимости задайте `PROMOCODEBOT_DATABASE_PATH`, `PROMOCODEBOT_CHECK_TIME` в формате `HH:mm` и `PROMOCODEBOT_TIME_ZONE` как идентификатор часового пояса, например `Europe/Moscow`. Значения по умолчанию приведены в примере.
 
 Запустите один экземпляр Worker.
 
@@ -64,7 +79,7 @@ docker compose logs -f bot
 
 Бот пишет в журнал начало и результат проверки источника, изменения каталога и очереди после записи в SQLite, команды и кнопки Telegram, отправку подборок и ошибки доставки. События Telegram содержат числовой идентификатор чата. Токен бота, аргументы команд и текст сообщений с промокодами в этих событиях не сохраняются.
 
-В Docker Compose файлы `/app/data/logs/promocodebot*.log` хранятся в постоянном томе вместе с SQLite и переживают пересоздание контейнера. Журнал обновляется при смене дня или достижении 10 МиБ. Сохраняются до 14 файлов. Для изменения пути задайте `PROMOCODEBOT_LOG_PATH` внутри `/app/data`. Скопируйте журнал на хост через `docker compose cp`.
+В Docker Compose файлы `/app/data/logs/promocodebot*.log` хранятся в постоянном томе вместе с SQLite и переживают пересоздание контейнера. Шифрование SQLCipher распространяется только на базу. Журнал обновляется при смене дня или достижении 10 МиБ. Сохраняются до 14 файлов со сроком ротации 14 дней. Для изменения пути задайте `PROMOCODEBOT_LOG_PATH` внутри `/app/data`. Скопируйте журнал на хост через `docker compose cp`.
 
 ```sh
 docker compose cp bot:/app/data/logs ./logs
