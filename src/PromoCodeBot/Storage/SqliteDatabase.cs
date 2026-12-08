@@ -7,6 +7,7 @@ namespace PromoCodeBot.Storage;
 public sealed class SqliteDatabase
 {
     public const string DefaultPath = "/app/data/promocodebot.db";
+    private const string DateAddedColumn = "game8_date_added TEXT";
 
     private readonly string path;
     private readonly string connectionString;
@@ -54,12 +55,7 @@ public sealed class SqliteDatabase
 
         for (var index = (int)version; index < Migrations.Length; index++)
         {
-            using var migration = transaction.Command(Migrations[index]);
-            migration.ExecuteNonQuery();
-            if (index == 2)
-            {
-                RoundLegacyDeliveryTimes(transaction, timeZone);
-            }
+            Migrations[index](transaction, timeZone);
 
             using var setVersion = transaction.Command($"PRAGMA user_version = {index + 1};");
             setVersion.ExecuteNonQuery();
@@ -161,7 +157,7 @@ public sealed class SqliteDatabase
         return $"codes_{sourceId}";
     }
 
-    private static string CreateCodesTable(string sourceId) =>
+    private static string CreateCodesTable(string sourceId, bool includeDateAdded = true) =>
         $"""
         CREATE TABLE IF NOT EXISTS {CodesTableName(sourceId)} (
             pair_id TEXT NOT NULL,
@@ -177,6 +173,7 @@ public sealed class SqliteDatabase
             expires_offset_minutes INTEGER,
             appearance_batch_id INTEGER,
             position INTEGER NOT NULL CHECK (position >= 0),
+            {(includeDateAdded ? DateAddedColumn + "," : "")}
             CHECK ((expires_utc IS NULL) = (expires_offset_minutes IS NULL)),
             PRIMARY KEY (pair_id, code_key),
             FOREIGN KEY (pair_id, source_id) REFERENCES pairs (id, source_id),
@@ -184,9 +181,37 @@ public sealed class SqliteDatabase
         );
         """;
 
-    private static readonly string[] Migrations =
+    private static void AddGame8DateAdded(SqliteTransaction transaction, TimeZoneInfo _)
+    {
+        // Версия 2 всегда создаёт codes_game8. Таблицы других источников появляются при их регистрации.
+        using var select = transaction.Command("SELECT 'game8' UNION SELECT source_id FROM pairs;");
+        using var reader = select.ExecuteReader();
+        var tables = new List<string>();
+        while (reader.Read())
+        {
+            tables.Add(CodesTableName(reader.GetString(0)));
+        }
+
+        reader.Close();
+        foreach (var table in tables)
+        {
+            using var alter = transaction.Command($"ALTER TABLE {table} ADD COLUMN {DateAddedColumn};");
+            alter.ExecuteNonQuery();
+        }
+    }
+
+    private static Action<SqliteTransaction, TimeZoneInfo> SqlMigration(
+        string sql, Action<SqliteTransaction, TimeZoneInfo>? after = null) =>
+        (transaction, timeZone) =>
+        {
+            using var migration = transaction.Command(sql);
+            migration.ExecuteNonQuery();
+            after?.Invoke(transaction, timeZone);
+        };
+
+    private static readonly Action<SqliteTransaction, TimeZoneInfo>[] Migrations =
     [
-        """
+        SqlMigration("""
         CREATE TABLE pairs (
             id TEXT NOT NULL PRIMARY KEY,
             last_success_utc INTEGER,
@@ -259,8 +284,8 @@ public sealed class SqliteDatabase
         CREATE UNIQUE INDEX batch_part ON delivery_queue (subscription_id, batch_id, part_number) WHERE kind = 'new';
         CREATE INDEX delivery_subscription ON delivery_queue (pair_id, subscription_id);
         CREATE INDEX delivery_due ON delivery_queue (state, next_attempt_utc, id);
-        """,
-        """
+        """),
+        SqlMigration("""
         ALTER TABLE pairs ADD COLUMN source_id TEXT NOT NULL DEFAULT 'game8';
         CREATE UNIQUE INDEX pair_source ON pairs (id, source_id);
 
@@ -271,7 +296,7 @@ public sealed class SqliteDatabase
 
         ALTER TABLE delivery_queue ADD COLUMN available_utc INTEGER NOT NULL DEFAULT 0;
         UPDATE delivery_queue SET available_utc = next_attempt_utc;
-        """ + CreateCodesTable("game8") + """
+        """ + CreateCodesTable("game8", includeDateAdded: false) + """
 
         INSERT INTO codes_game8 (pair_id, code_key, code, region, rewards, sections, note, declared_expired,
                                  expires_utc, expires_offset_minutes, appearance_batch_id, position)
@@ -279,8 +304,8 @@ public sealed class SqliteDatabase
                expires_utc, expires_offset_minutes, appearance_batch_id, position
         FROM current_codes;
         DROP TABLE current_codes;
-        """,
-        """
+        """),
+        SqlMigration("""
         CREATE TABLE notification_hours (
             chat_id INTEGER PRIMARY KEY,
             local_hour INTEGER NOT NULL CHECK (local_hour BETWEEN 0 AND 23)
@@ -302,15 +327,15 @@ public sealed class SqliteDatabase
             WHERE state = 'pending' AND hourly = 1 AND retry_after_utc IS NULL;
         CREATE INDEX delivery_immediate_due ON delivery_queue (COALESCE(retry_after_utc, available_utc), id)
             WHERE state = 'pending' AND (hourly = 0 OR retry_after_utc IS NOT NULL);
-        """,
-        """
+        """, RoundLegacyDeliveryTimes),
+        SqlMigration("""
         CREATE TABLE schedule_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             jitter_seed BLOB NOT NULL CHECK (length(jitter_seed) = 32)
         );
         INSERT INTO schedule_settings (id, jitter_seed) VALUES (1, randomblob(32));
-        """,
-        """
+        """),
+        SqlMigration("""
         CREATE TABLE delivery_chat_state (
             chat_id INTEGER PRIMARY KEY,
             blocked INTEGER NOT NULL DEFAULT 0 CHECK (blocked IN (0, 1)),
@@ -333,9 +358,10 @@ public sealed class SqliteDatabase
             plan_id INTEGER NOT NULL REFERENCES delivery_plans (id) ON DELETE CASCADE
         );
         CREATE INDEX delivery_jobs_by_plan ON delivery_plan_jobs (plan_id);
-        """,
-        """
+        """),
+        SqlMigration("""
         ALTER TABLE schedule_settings ADD COLUMN telegram_retry_after_utc INTEGER NOT NULL DEFAULT 0;
-        """
+        """),
+        AddGame8DateAdded
     ];
 }

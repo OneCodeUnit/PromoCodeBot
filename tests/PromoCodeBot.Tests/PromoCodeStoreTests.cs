@@ -15,6 +15,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     private const long OtherChat = 9_000_000_002;
     private static readonly DateOnly FirstDay = new(2031, 4, 9);
     private static readonly PromoCodePair Game8 = PromoCodePair.ZenlessZoneZeroGame8;
+    private static readonly PromoCodePair PetitPlanet = PromoCodePair.PetitPlanetGame8;
     private static readonly PromoCodePair OtherGame = Game8 with { Id = OtherPair };
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-tests-{Guid.NewGuid():N}", "bot.db");
@@ -300,7 +301,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         database.Initialize(Moscow, Game8, OtherGame);
 
-        Assert.Equal(6L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(7L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name = 'current_codes';"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM codes_game8;"));
         Assert.Equal("ALPHA", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
@@ -309,6 +310,73 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(batch.Id, Assert.Single(store.GetDueImmediateDeliveries(10)).BatchId);
         Assert.Equal(CheckResult.Succeeded, store.GetLatestCheck(Pair)?.Result);
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
+    }
+
+    [Fact]
+    public void MigrationFromEncryptedVersionSixPreservesZzzAndPersistsDatesAcrossRestarts()
+    {
+        var oldSubscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Subscription;
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ZZZCODE"))));
+        var seed = database.ReadScheduleSeed();
+        ReadScalar(
+            """
+            ALTER TABLE codes_game8 DROP COLUMN game8_date_added;
+            PRAGMA user_version = 6;
+            """);
+
+        database.Initialize(Moscow, Game8, PetitPlanet);
+        Assert.Null(Assert.Single(store.GetCatalog(Pair).ActiveCodes).Game8DateAdded);
+        Assert.Equal(oldSubscription, Assert.Single(store.GetSubscriptions(Chat)));
+        Assert.Equal(oldSubscription, Assert.Single(store.GetDueImmediateDeliveries(10)).Subscription);
+        Assert.Empty(store.GetCatalog(PetitPlanet.Id).ActiveCodes);
+        Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, Snapshot(Code("PLANET") with { Game8DateAdded = "02-29" })));
+
+        using var connection = database.CreateConnection();
+        SqliteConnection.ClearPool(connection);
+        var reopenedDatabase = new SqliteDatabase(path, DatabaseKey);
+        reopenedDatabase.Initialize(Moscow, Game8, PetitPlanet);
+        var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
+
+        Assert.Equal(7L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(1L, ReadScalar("SELECT count(*) FROM pragma_table_info('codes_game8') WHERE name = 'game8_date_added' AND [notnull] = 0;"));
+        Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
+        Assert.Equal("02-29", Assert.Single(reopened.GetCatalog(PetitPlanet.Id).ActiveCodes).Game8DateAdded);
+        Assert.Equal("02-29", Assert.Single(reopened.GetLatestBatch(PetitPlanet.Id)!.ActiveCodes).Game8DateAdded);
+        Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
+    }
+
+    [Fact]
+    public void SharedGame8CodeKeysDatesAndQueuesStayIsolatedByGame()
+    {
+        database.Initialize(Moscow, Game8, PetitPlanet);
+        var zzzSubscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Text).Subscription;
+        var planetSubscription = store.Subscribe(Chat, PetitPlanet.Id, SubscriptionFormat.Link).Subscription;
+        var planetCode = Code("SAME", 10) with { Game8DateAdded = "12-08" };
+
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("SAME", 120))));
+        Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, Snapshot(planetCode)));
+
+        Assert.Equal(2L, ReadScalar("SELECT count(*) FROM codes_game8;"));
+        Assert.Equal([zzzSubscription, planetSubscription], store.GetSubscriptions(Chat).OrderBy(subscription => subscription.Id));
+        Assert.Equal(120, Assert.Single(Assert.Single(store.GetCatalog(Pair).ActiveCodes).Rewards).Quantity);
+        Assert.Equal(10, Assert.Single(Assert.Single(store.GetCatalog(PetitPlanet.Id).ActiveCodes).Rewards).Quantity);
+        var zzzBatch = Assert.IsType<BatchView>(store.GetLatestBatch(Pair));
+        var planetBatch = Assert.IsType<BatchView>(store.GetLatestBatch(PetitPlanet.Id));
+        Assert.NotEqual(zzzBatch.Id, planetBatch.Id);
+        var jobs = store.GetDueImmediateDeliveries(10);
+        Assert.Equal([zzzSubscription, planetSubscription], jobs.Select(job => job.Subscription));
+        Assert.Equal([zzzBatch.Id, planetBatch.Id], jobs.Select(job => Assert.Single(job.Codes).AppearanceId));
+
+        var nextDay = AdvanceDay();
+        Assert.True(store.ApplySnapshot(PetitPlanet.Id, nextDay, 1, Snapshot(planetCode with { Game8DateAdded = "12-06" })));
+        Assert.True(store.RecordCheckFailure(PetitPlanet.Id, AdvanceDay(), 1, clock.Now.AddHours(1), "Damaged HTML"));
+
+        Assert.Equal("12-06", Assert.Single(store.GetCatalog(PetitPlanet.Id).ActiveCodes).Game8DateAdded);
+        Assert.Equal(planetBatch.Id, store.GetLatestBatch(PetitPlanet.Id)?.Id);
+        Assert.Null(Assert.Single(store.GetCatalog(Pair).ActiveCodes).Game8DateAdded);
+        Assert.Equal(zzzBatch.Id, store.GetLatestBatch(Pair)?.Id);
+        Assert.Equal(CheckResult.Succeeded, store.GetLatestCheck(Pair)?.Result);
+        Assert.Equal(jobs.Select(job => job.Id), store.GetDueImmediateDeliveries(10).Select(job => job.Id));
     }
 
     [Fact]
@@ -439,7 +507,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(6L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(7L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
@@ -534,6 +602,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         DROP TABLE delivery_plans;
         DROP TABLE delivery_chat_state;
         DROP TABLE schedule_settings;
+        ALTER TABLE codes_game8 DROP COLUMN game8_date_added;
         CREATE TABLE notification_preferences (chat_id INTEGER PRIMARY KEY, local_time_ticks INTEGER NOT NULL);
         INSERT INTO notification_preferences SELECT chat_id, local_hour * 36000000000 FROM notification_hours;
         DROP TABLE notification_hours;

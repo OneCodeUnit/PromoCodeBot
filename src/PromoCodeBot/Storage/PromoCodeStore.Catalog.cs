@@ -127,7 +127,7 @@ public sealed partial class PromoCodeStore
         using var command = transaction.Command(
             $"""
             SELECT code, code_key, region, rewards, sections, note, declared_expired, expires_utc,
-                   expires_offset_minutes, appearance_batch_id
+                   expires_offset_minutes, appearance_batch_id, game8_date_added
             FROM {table} WHERE pair_id = $pair ORDER BY position;
             """, ("$pair", pairId));
         using var reader = command.ExecuteReader();
@@ -139,7 +139,10 @@ public sealed partial class PromoCodeStore
             var rewards = JsonSerializer.Deserialize<PromoCodeReward[]>(reader.GetString(3), StoredJson)!;
             var code = new PromoCode(reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
                 rewards, (PromoCodeSection)reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetString(5),
-                expiry, reader.GetBoolean(6));
+                expiry, reader.GetBoolean(6))
+            {
+                Game8DateAdded = reader.IsDBNull(10) ? null : reader.GetString(10)
+            };
             codes.Add(new CurrentCode(code, reader.IsDBNull(9) ? null : reader.GetInt64(9)));
         }
 
@@ -151,13 +154,13 @@ public sealed partial class PromoCodeStore
         using var command = transaction.Command(
             $"""
             INSERT INTO {table} (pair_id, code_key, code, region, rewards, sections, note, declared_expired,
-                                       expires_utc, expires_offset_minutes, appearance_batch_id, position)
-            VALUES ($pair, $key, $code, $region, $rewards, $sections, $note, $expired, $expiry, $offset, $batch, $position);
+                                       expires_utc, expires_offset_minutes, appearance_batch_id, position, game8_date_added)
+            VALUES ($pair, $key, $code, $region, $rewards, $sections, $note, $expired, $expiry, $offset, $batch, $position, $dateAdded);
             """, ("$pair", pairId), ("$key", code.Key), ("$code", code.Code), ("$region", code.Region),
             ("$rewards", JsonSerializer.Serialize(code.Rewards, StoredJson)), ("$sections", (int)code.Sections),
             ("$note", code.Note), ("$expired", code.DeclaredExpired), ("$expiry", code.ExpiresAt?.UtcTicks),
             ("$offset", code.ExpiresAt is { } expiry ? (int)expiry.Offset.TotalMinutes : null),
-            ("$batch", appearanceId), ("$position", position));
+            ("$batch", appearanceId), ("$position", position), ("$dateAdded", code.Game8DateAdded));
         command.ExecuteNonQuery();
     }
 
