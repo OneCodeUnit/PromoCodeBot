@@ -341,7 +341,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     {
         var html = await System.IO.File.ReadAllTextAsync(
             Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", "zzz-codes.html"), TestContext.Current.CancellationToken);
-        var rewardCode = new Game8PageParser().Parse(html, Pair.SourceUrl).Codes[0];
+        var rewardCode = new Game8PageParser().Parse(html, Pair).Codes[0];
         Apply(rewardCode);
         await Callback($"confirm:{Pair.Id}:text");
         using var delivery = CreateDeliveryWorker();

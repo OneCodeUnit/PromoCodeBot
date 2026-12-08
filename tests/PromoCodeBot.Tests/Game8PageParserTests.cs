@@ -9,7 +9,10 @@ public sealed class Game8PageParserTests
     private const string TableHeader = "<tr><th>Code</th><th>Rewards</th></tr>";
     private const string RedemptionHeading = "<h2>How to Redeem Codes</h2>";
     private const string StreamNote = "<p class='a-paragraph'><b>STREAM</b> expires on <b>April 9, 2031</b> at <b>9:30 PM (UTC+8)</b>.</p>";
-    private static readonly Uri ArticleUrl = PromoCodePair.ZenlessZoneZeroGame8.SourceUrl;
+    private static readonly PromoCodePair Zzz = PromoCodePair.ZenlessZoneZeroGame8;
+    private static readonly PromoCodePair PetitPlanet = PromoCodePair.PetitPlanetGame8;
+    private const string PetitPlanetChapterEnd = "<h2>How to Redeem Petit Planet Codes</h2>";
+    private const string PetitPlanetStreamHeading = "<h3>Version 1.2 Livestream Codes</h3>";
     private readonly Game8PageParser parser = new();
 
     [Fact]
@@ -28,12 +31,84 @@ public sealed class Game8PageParserTests
                 "PTPL1204LIFESIM", "PTPL1204SMURFS", "PTPL1204MUFFIN", "PTPL1204CHIITAN", "EB6BZW2FK4YV",
                 "PTPL1204COZY", "CUPTPL1204", "PTPL1204"],
             tables[0].QuerySelectorAll("input.a-clipboard__textInput").Select(input => input.GetAttribute("value")));
+
+        var snapshot = parser.Parse(await ReadFixture("petit-planet-codes.html"), PetitPlanet);
+        Assert.Equal(tables[0].QuerySelectorAll("input.a-clipboard__textInput").Select(input => input.GetAttribute("value")),
+            snapshot.Codes.Select(code => code.Key));
+        Assert.All(snapshot.Codes, code =>
+        {
+            Assert.Equal(PromoCodeSection.Active, code.Sections);
+            Assert.Null(code.Region);
+        });
+        AssertPetitPlanetCode(snapshot.Codes[0], "12-08", "Quartz ×3");
+        AssertPetitPlanetCode(snapshot.Codes[1], "12-06", "Dough ×100", "Broken Seashell ×10");
+        AssertPetitPlanetCode(snapshot.Codes[10], "12-04", "Sea Whistle ×1", "Lucasprout ×60");
+        AssertPetitPlanetCode(snapshot.Codes[13], "11-01", "Curio Sea Whistle ×10");
+        Assert.Null(snapshot.Codes[1].Rewards[0].Url);
+        Assert.Equal("https://img.game8.co/mu3i92h47tu2izmt7l0ucyq2g84m", snapshot.Codes[1].Rewards[0].ImageUrl?.AbsoluteUri);
+    }
+
+    [Fact]
+    public void PetitPlanetCombinesLivestreamCodesAndStopsBeforeArchivedCodes()
+    {
+        const string note = "<p class='a-paragraph'><b>ALPHA</b> expires on <b>April 9, 2031</b> at <b>9:30 PM (UTC+8)</b>.</p>";
+        const string archived = "<h2>Expired Codes</h2>" + PetitPlanetStreamHeading;
+        var stream = "<h2>All 1.2 Codes</h2>" + PetitPlanetStreamHeading +
+            $"<table>{TableHeader}{PetitPlanetRow("ALPHA")}{PetitPlanetRow("STREAM")}</table>" +
+            note + "<p class='a-paragraph'><b>STREAM</b> has expired.</p>";
+        var snapshot = parser.Parse(PetitPlanetPage(PetitPlanetRow("ALPHA", "<b>Date Added</b>: 2/29"), stream, archived),
+            PetitPlanet);
+
+        Assert.Collection(snapshot.Codes, code =>
+        {
+            Assert.Equal("ALPHA", code.Key);
+            Assert.Equal(PromoCodeSection.Active | PromoCodeSection.Livestream, code.Sections);
+            AssertPetitPlanetCode(code, "02-29", "Box ×2");
+            Assert.Equal("https://game8.co/items/box", Assert.Single(code.Rewards).Url?.AbsoluteUri);
+            Assert.Equal(TimeSpan.FromHours(8), code.ExpiresAt?.Offset);
+            Assert.Equal(new DateTimeOffset(2031, 4, 9, 13, 30, 0, TimeSpan.Zero), code.ExpiresAt);
+            Assert.False(code.DeclaredExpired);
+        }, code =>
+        {
+            Assert.Equal("STREAM", code.Key);
+            Assert.Equal(PromoCodeSection.Livestream, code.Sections);
+            AssertPetitPlanetCode(code, null, "Box ×2");
+            Assert.True(code.DeclaredExpired);
+        });
+    }
+
+    [Theory]
+    [InlineData("<b>Date Added</b>: 2/30")]
+    [InlineData("<b>Date Added</b>: 12/8 or 12/9")]
+    [InlineData("<b>Date Added</b>: 12/8 <b>Date Added</b>: 12/8")]
+    [InlineData("<b>Date Added</b>")]
+    public void PetitPlanetRejectsInvalidOrAmbiguousDates(string date)
+    {
+        var html = PetitPlanetPage(PetitPlanetRow("ALPHA") + PetitPlanetRow("BETA", date));
+        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(html, PetitPlanet));
+
+        Assert.Contains("Active table row 2", error.Message);
+        Assert.Contains("one valid month/day", error.Message);
+    }
+
+    [Theory]
+    [InlineData(PetitPlanetChapterEnd, "", "active chapter boundary")]
+    [InlineData("All Active Redeem Codes</h3>", "All Active Redeem Codes</h3><h3>All Active Redeem Codes</h3>", "heading for all active codes")]
+    [InlineData("Redeem Codes</th>", "Code</th>", "have Redeem Codes and Rewards columns")]
+    [InlineData("> ×2", "> ×0", "positive quantity")]
+    [InlineData("value='ALPHA'", "value='ALPHA BROKEN'", "clipboard input")]
+    [InlineData(PetitPlanetChapterEnd, PetitPlanetStreamHeading + PetitPlanetStreamHeading + PetitPlanetChapterEnd, "heading for livestream codes")]
+    [InlineData(PetitPlanetChapterEnd, PetitPlanetStreamHeading + PetitPlanetChapterEnd, "Livestream section must contain one codes table")]
+    public void PetitPlanetRejectsMalformedChapters(string original, string replacement, string diagnostic)
+    {
+        var html = PetitPlanetPage(PetitPlanetRow("ALPHA")).Replace(original, replacement, StringComparison.Ordinal);
+        Assert.Contains(diagnostic, Assert.Throws<InvalidDataException>(() => parser.Parse(html, PetitPlanet)).Message);
     }
 
     [Fact]
     public async Task ParsesCodesAndRewardsFromTheReferenceSnapshot()
     {
-        var snapshot = parser.Parse(await ReadFixture("zzz-codes.html"), ArticleUrl);
+        var snapshot = parser.Parse(await ReadFixture("zzz-codes.html"), Zzz);
 
         var active = snapshot.Codes.Where(code => code.Sections == PromoCodeSection.Active).ToArray();
         Assert.Equal(
@@ -73,11 +148,11 @@ public sealed class Game8PageParserTests
         var archiveEnd = archive.LastIndexOf("</div>", StringComparison.Ordinal);
         var withUnrelatedSections = reference.Insert(articleEnd, example + archive[archiveStart..archiveEnd]);
 
-        var snapshot = parser.Parse(withUnrelatedSections, ArticleUrl);
+        var snapshot = parser.Parse(withUnrelatedSections, Zzz);
 
         Assert.Equal(8, snapshot.Codes.Count);
         Assert.DoesNotContain(snapshot.Codes, code => code.Key is "EXAMPLE" or "HOLLOWRUN33");
-        Assert.Throws<InvalidDataException>(() => parser.Parse(archive, ArticleUrl));
+        Assert.Throws<InvalidDataException>(() => parser.Parse(archive, Zzz));
     }
 
     [Fact]
@@ -96,7 +171,7 @@ public sealed class Game8PageParserTests
             </tr>
             """;
 
-        var snapshot = parser.Parse(Page(activeRows: active), ArticleUrl);
+        var snapshot = parser.Parse(Page(activeRows: active), Zzz);
 
         var code = Assert.Single(snapshot.Codes, code => code.Sections == PromoCodeSection.Active);
         Assert.Equal("Alpha", code.Code);
@@ -126,7 +201,7 @@ public sealed class Game8PageParserTests
     {
         const string expiredNote = "<p class='a-paragraph'><b>OLDSTREAM</b> has expired.</p>";
         var snapshot = parser.Parse(Page(streamRows: Row("STREAM") + Row("OLDSTREAM"),
-            streamNotes: expiredNote + StreamNote), ArticleUrl);
+            streamNotes: expiredNote + StreamNote), Zzz);
 
         var future = Assert.Single(snapshot.Codes, code => code.Key == "STREAM");
         var expired = Assert.Single(snapshot.Codes, code => code.Key == "OLDSTREAM");
@@ -144,7 +219,7 @@ public sealed class Game8PageParserTests
     public void EarlyRevocationOverridesTheAnnouncedDeadline()
     {
         const string revoked = "<p class='a-paragraph'><b>STREAM</b> is no longer redeemable.</p>";
-        var snapshot = parser.Parse(Page(streamNotes: StreamNote + revoked), ArticleUrl);
+        var snapshot = parser.Parse(Page(streamNotes: StreamNote + revoked), Zzz);
         var code = Assert.Single(snapshot.Codes, item => item.Key == "STREAM");
 
         Assert.True(code.DeclaredExpired);
@@ -157,7 +232,7 @@ public sealed class Game8PageParserTests
         var active = TableHeader + Row("Stream") + Row("STREAM");
         const string note = "<p class='a-paragraph'><b>sTrEaM</b> is no longer redeemable.</p>";
 
-        var snapshot = parser.Parse(Page(activeRows: active, streamNotes: note), ArticleUrl);
+        var snapshot = parser.Parse(Page(activeRows: active, streamNotes: note), Zzz);
 
         var code = Assert.Single(snapshot.Codes);
         Assert.Equal("Stream", code.Code);
@@ -172,7 +247,7 @@ public sealed class Game8PageParserTests
         var laterNote = StreamNote.Replace("April 9", "April 10", StringComparison.Ordinal);
 
         var error = Assert.Throws<InvalidDataException>(() =>
-            parser.Parse(Page(streamNotes: StreamNote + laterNote), ArticleUrl));
+            parser.Parse(Page(streamNotes: StreamNote + laterNote), Zzz));
 
         Assert.Contains("contradictory expiry times for STREAM", error.Message);
     }
@@ -185,7 +260,7 @@ public sealed class Game8PageParserTests
             at <b>9:30 PM (UTC+8)</b>. This code has expired.</p>
             """;
 
-        var code = Assert.Single(parser.Parse(Page(streamNotes: note), ArticleUrl).Codes, code => code.Key == "STREAM");
+        var code = Assert.Single(parser.Parse(Page(streamNotes: note), Zzz).Codes, code => code.Key == "STREAM");
 
         Assert.Null(code.ExpiresAt);
         Assert.False(code.IsActiveAt(DateTimeOffset.UnixEpoch));
@@ -195,7 +270,7 @@ public sealed class Game8PageParserTests
     public void RejectsContradictoryRewardsForADuplicate()
     {
         var active = TableHeader + Row("STREAM", 60);
-        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(Page(activeRows: active), ArticleUrl));
+        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(Page(activeRows: active), Zzz));
 
         Assert.Contains("contradictory rewards for STREAM", error.Message);
     }
@@ -206,7 +281,7 @@ public sealed class Game8PageParserTests
     [InlineData("<html><title>Security check</title><p>Please wait</p></html>", "one article")]
     public void RejectsNonArticleHtml(string html, string diagnostic)
     {
-        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(html, ArticleUrl));
+        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(html, Zzz));
 
         Assert.Contains(diagnostic, error.Message);
     }
@@ -221,7 +296,7 @@ public sealed class Game8PageParserTests
     {
         var html = Page().Replace(original, replacement, StringComparison.Ordinal);
 
-        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(html, ArticleUrl));
+        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(html, Zzz));
 
         Assert.Contains(diagnostic, error.Message);
     }
@@ -234,7 +309,7 @@ public sealed class Game8PageParserTests
     {
         var html = Page(activeRows: TableHeader + Row("ALPHA") + row);
 
-        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(html, ArticleUrl));
+        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(html, Zzz));
 
         Assert.Contains("Active table row 2", error.Message);
         Assert.Contains(diagnostic, error.Message);
@@ -243,7 +318,7 @@ public sealed class Game8PageParserTests
     [Fact]
     public void RejectsAHeaderOnlyTableWithoutAVerifiedEmptyMarker()
     {
-        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(Page(activeRows: TableHeader), ArticleUrl));
+        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(Page(activeRows: TableHeader), Zzz));
 
         Assert.Contains("no code rows or verified empty marker", error.Message);
     }
@@ -266,6 +341,32 @@ public sealed class Game8PageParserTests
         <tr><td><input class="a-clipboard__textInput" value="{code}"></td>
             <td><div class="align"><a href="/items/poly">Polychrome</a> x{reward}</div></td></tr>
         """;
+
+    private static string PetitPlanetPage(string rows, string livestream = "", string archive = "") => $"""
+        <div class="archive-style-wrapper">
+            <h2>Petit Planet Codes</h2>
+            <h3>All Active Redeem Codes</h3>
+            <table><tr><th>Redeem Codes</th><th>Rewards</th></tr>{rows}</table>
+            <h4>Complete Events for More Freebies</h4>
+            <table><tr><td>Event</td></tr></table>
+            {livestream}
+            {PetitPlanetChapterEnd}
+            {archive}
+        </div>
+        """;
+
+    private static string PetitPlanetRow(string code, string date = "") => $"""
+        <tr>
+            <td><input class='a-clipboard__textInput' value='{code}'><a href='/redeem'>Redeem</a>{date}</td>
+            <td><div class='align'><a href='/items/box'><img alt='Game - Box' data-src='/box.png'>Box</a> ×2</div></td>
+        </tr>
+        """;
+
+    private static void AssertPetitPlanetCode(PromoCode code, string? dateAdded, params string[] rewards)
+    {
+        Assert.Equal(dateAdded, code.Game8DateAdded);
+        Assert.Equal(rewards, code.Rewards.Select(reward => reward.DisplayText));
+    }
 
     private static Task<string> ReadFixture(string name) =>
         File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", name),

@@ -33,7 +33,7 @@ public sealed class ScheduledGame8Check(
         {
             var html = await client.GetHtmlAsync(pair, stoppingToken);
             stage = "parse";
-            snapshot = parser.Parse(html, pair.SourceUrl);
+            snapshot = parser.Parse(html, pair);
         }
         catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
         {

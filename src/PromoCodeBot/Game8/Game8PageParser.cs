@@ -9,11 +9,20 @@ namespace PromoCodeBot.Game8;
 public sealed class Game8PageParser
 {
     private const RegexOptions HeadingOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private const string LivestreamHeading = @"\AVersion [0-9]+(?:\.[0-9]+)* Livestream Codes\z";
+    private const string ZzzCodeHeader = @"\A(?:[0-9]+(?:\.[0-9]+)* )?Code\z";
+    private const string PetitPlanetCodeHeader = @"\ARedeem Codes\z";
 
     /// <summary>Извлекает действующие и трансляционные коды из ожидаемой структуры статьи Game8.</summary>
     /// <remarks>При изменении разметки или неоднозначных данных парсер завершает разбор ошибкой, чтобы не сохранить неполный каталог.</remarks>
-    public PromoCodeSnapshot Parse(string html, Uri articleUrl)
+    public PromoCodeSnapshot Parse(string html, PromoCodePair pair)
     {
+        var petitPlanet = pair.Id == PromoCodePair.PetitPlanetGame8.Id;
+        if (!petitPlanet && pair.Id != PromoCodePair.ZenlessZoneZeroGame8.Id)
+        {
+            throw new ArgumentException($"Unsupported Game8 pair '{pair.Id}'.", nameof(pair));
+        }
+
         if (string.IsNullOrWhiteSpace(html))
         {
             throw new InvalidDataException("Game8 HTML is empty.");
@@ -26,7 +35,7 @@ public sealed class Game8PageParser
             throw new InvalidDataException("Game8 HTML must contain one article.");
         }
 
-        var blocks = articles[0].QuerySelectorAll("h1, h2, h3, table, p.a-paragraph")
+        var blocks = articles[0].QuerySelectorAll("h1, h2, h3, h4, table, p.a-paragraph")
             .Where(block => block.ParentElement?.Closest("table") is null)
             .ToArray();
 
@@ -34,28 +43,27 @@ public sealed class Game8PageParser
             block.LocalName == "h2" &&
             Regex.IsMatch(ReadText(block), @"\b(?:How to Redeem|Expired)\b", HeadingOptions));
         var codeChapters = endOfCodeChapters < 0 ? blocks : blocks[..endOfCodeChapters];
-        var activeHeading = FindHeading(codeChapters, "h2", @"\AActive Zenless Zone Zero Codes?\b", "active codes");
+        var activeHeading = FindHeading(codeChapters, "h2",
+            petitPlanet ? @"\APetit Planet Codes\z" : @"\AActive Zenless Zone Zero Codes?\b", "active codes");
         var activeChapterEnd = FindBoundary(blocks, activeHeading, "h1", "h2");
-        var activeChapter = blocks[(activeHeading + 1)..activeChapterEnd];
-        var activeStart = FindHeading(activeChapter, "h3", @"\AAll ZZZ Codes for\b", "all active codes");
-        var activeEnd = FindBoundary(activeChapter, activeStart, "h3");
-        var active = activeChapter[(activeStart + 1)..activeEnd];
-
-        var livestreamStart = FindHeading(codeChapters, "h3", @"\AVersion [0-9]+(?:\.[0-9]+)* Livestream Codes\z", "livestream codes");
-        if (FindBoundary(blocks, livestreamStart, "h1", "h2") == blocks.Length)
+        if (petitPlanet && activeChapterEnd == blocks.Length)
         {
-            throw new InvalidDataException("Game8 HTML ends before the livestream chapter boundary.");
+            throw new InvalidDataException("Game8 HTML ends before the active chapter boundary.");
         }
 
-        var livestreamEnd = FindBoundary(blocks, livestreamStart, "h1", "h2", "h3");
-        var livestream = blocks[(livestreamStart + 1)..livestreamEnd];
-        var (activeCodes, activeNotes) = ReadSection(active, PromoCodeSection.Active, articleUrl);
-        var (livestreamCodes, livestreamNotes) = ReadSection(livestream, PromoCodeSection.Livestream, articleUrl);
+        var activeChapter = blocks[(activeHeading + 1)..activeChapterEnd];
+        var activeStart = FindHeading(activeChapter, "h3",
+            petitPlanet ? @"\AAll Active Redeem Codes\z" : @"\AAll ZZZ Codes for\b", "all active codes");
+        var activeEnd = FindBoundary(activeChapter, activeStart, petitPlanet ? ["h3", "h4"] : ["h3"]);
+        var active = activeChapter[(activeStart + 1)..activeEnd];
+
+        var (activeCodes, activeNotes) = ReadSection(active, PromoCodeSection.Active, pair.SourceUrl, petitPlanet);
+        var livestreamCodes = ReadLivestream(blocks, codeChapters, pair.SourceUrl, petitPlanet);
         var alternativeNote = activeNotes.FirstOrDefault(note => ReadText(note).Contains("alternative codes", StringComparison.OrdinalIgnoreCase));
 
         // Код может встречаться в обеих секциях: объединяем записи по ключу, не теряя награды и метаданные.
         var codes = new Dictionary<string, PromoCode>(StringComparer.OrdinalIgnoreCase);
-        foreach (var code in activeCodes.Concat(livestreamCodes.Select(code => Game8LivestreamNotes.Apply(code, livestreamNotes))))
+        foreach (var code in activeCodes.Concat(livestreamCodes))
         {
             codes[code.Key] = codes.TryGetValue(code.Key, out var previous) ? Merge(previous, code) : code;
         }
@@ -63,10 +71,28 @@ public sealed class Game8PageParser
         return new PromoCodeSnapshot(codes.Values.ToArray(), alternativeNote is null ? null : ReadText(alternativeNote));
     }
 
-    private static int FindHeading(IElement[] blocks, string tag, string pattern, string description)
+    private static IEnumerable<PromoCode> ReadLivestream(IElement[] blocks, IElement[] codeChapters, Uri articleUrl, bool petitPlanet)
+    {
+        var start = FindHeading(codeChapters, "h3", LivestreamHeading, "livestream codes", required: !petitPlanet);
+        if (start < 0)
+        {
+            return [];
+        }
+
+        if (FindBoundary(blocks, start, "h1", "h2") == blocks.Length)
+        {
+            throw new InvalidDataException("Game8 HTML ends before the livestream chapter boundary.");
+        }
+
+        var end = FindBoundary(blocks, start, petitPlanet ? ["h1", "h2", "h3", "h4"] : ["h1", "h2", "h3"]);
+        var (codes, notes) = ReadSection(blocks[(start + 1)..end], PromoCodeSection.Livestream, articleUrl, petitPlanet);
+        return codes.Select(code => Game8LivestreamNotes.Apply(code, notes));
+    }
+
+    private static int FindHeading(IElement[] blocks, string tag, string pattern, string description, bool required = true)
     {
         var index = Array.FindIndex(blocks, block => IsHeading(block, tag, pattern));
-        if (index < 0 || Array.FindIndex(blocks, index + 1, block => IsHeading(block, tag, pattern)) >= 0)
+        if (index < 0 ? required : Array.FindIndex(blocks, index + 1, block => IsHeading(block, tag, pattern)) >= 0)
         {
             throw new InvalidDataException($"Game8 HTML must contain one heading for {description}.");
         }
@@ -84,7 +110,7 @@ public sealed class Game8PageParser
     }
 
     private static (PromoCode[] Codes, IElement[] Notes) ReadSection(
-        IElement[] blocks, PromoCodeSection section, Uri articleUrl)
+        IElement[] blocks, PromoCodeSection section, Uri articleUrl, bool petitPlanet)
     {
         var tableIndex = Array.FindIndex(blocks, block => block.LocalName == "table");
         if (tableIndex < 0 || blocks.Count(block => block.LocalName == "table") != 1)
@@ -99,12 +125,15 @@ public sealed class Game8PageParser
         }
 
         var headers = rows[0].Children.Select(ReadText).ToArray();
-        var codeColumn = Array.FindIndex(headers, text => Regex.IsMatch(text, @"\A(?:[0-9]+(?:\.[0-9]+)* )?Code\z", HeadingOptions));
+        var codePattern = petitPlanet && section == PromoCodeSection.Active ? PetitPlanetCodeHeader : ZzzCodeHeader;
+        var codeColumn = Array.FindIndex(headers, text => Regex.IsMatch(text, codePattern, HeadingOptions) ||
+            (petitPlanet && section == PromoCodeSection.Livestream && Regex.IsMatch(text, PetitPlanetCodeHeader, HeadingOptions)));
         var rewardsColumn = Array.FindIndex(headers, text => text.Equals("Rewards", StringComparison.OrdinalIgnoreCase));
         if (headers.Length != 2 || codeColumn < 0 || rewardsColumn < 0 ||
             rows[0].Children.Any(cell => cell.LocalName != "th" || HasSpans(cell)))
         {
-            throw new InvalidDataException($"Game8 {section} table must have Code and Rewards columns.");
+            var codeHeader = petitPlanet && section == PromoCodeSection.Active ? "Redeem Codes" : "Code";
+            throw new InvalidDataException($"Game8 {section} table must have {codeHeader} and Rewards columns.");
         }
 
         // Каждая строка проверяется отдельно, а номер строки добавляется к ошибке для диагностики изменений сайта.
@@ -119,7 +148,7 @@ public sealed class Game8PageParser
                     throw new InvalidDataException("Expected one cell per column.");
                 }
 
-                codes.Add(ReadRow(cells[codeColumn], cells[rewardsColumn], section, articleUrl));
+                codes.Add(ReadRow(cells[codeColumn], cells[rewardsColumn], section, articleUrl, petitPlanet));
             }
             catch (InvalidDataException exception)
             {
@@ -132,7 +161,7 @@ public sealed class Game8PageParser
 
     private static bool HasSpans(IElement cell) => cell.HasAttribute("colspan") || cell.HasAttribute("rowspan");
 
-    private static PromoCode ReadRow(IElement codeCell, IElement rewardsCell, PromoCodeSection section, Uri articleUrl)
+    private static PromoCode ReadRow(IElement codeCell, IElement rewardsCell, PromoCodeSection section, Uri articleUrl, bool petitPlanet)
     {
         var inputs = codeCell.QuerySelectorAll("input.a-clipboard__textInput");
         var code = inputs.Length == 1 ? NormalizeSpace(inputs[0].GetAttribute("value") ?? "") : "";
@@ -142,22 +171,70 @@ public sealed class Game8PageParser
         }
 
         var widget = codeCell.Children.First(child => child == inputs[0] || child.Contains(inputs[0]));
-        var region = NormalizeSpace(string.Concat(codeCell.ChildNodes
-            .SkipWhile(node => node != widget)
-            .Skip(1)
-            .TakeWhile(node => node is not IElement { LocalName: "a" })
-            .OfType<IText>()
-            .Select(node => node.TextContent)));
-
         if (rewardsCell.Children.Length == 0 || rewardsCell.ChildNodes.OfType<IText>().Any(text => !string.IsNullOrWhiteSpace(text.TextContent)) ||
             rewardsCell.Children.Any(element => !element.Matches("div.align")))
         {
             throw new InvalidDataException($"Unrecognized rewards for {code}.");
         }
 
-        var rewards = rewardsCell.Children.Select(reward => ReadReward(reward, articleUrl)).ToArray();
-        return new PromoCode(code, code.ToUpperInvariant(), region.Length == 0 ? null : region,
-            rewards, section, Note: null, ExpiresAt: null, DeclaredExpired: false);
+        var rewards = rewardsCell.Children
+            .Select(reward => petitPlanet ? ReadPetitPlanetReward(reward, articleUrl) : ReadReward(reward, articleUrl)).ToArray();
+        return new PromoCode(code, code.ToUpperInvariant(), petitPlanet ? null : ReadRegion(codeCell, widget),
+            rewards, section, Note: null, ExpiresAt: null, DeclaredExpired: false)
+        {
+            Game8DateAdded = petitPlanet ? ReadDateAdded(codeCell, widget) : null
+        };
+    }
+
+    private static string? ReadRegion(IElement codeCell, IElement widget)
+    {
+        var region = NormalizeSpace(string.Concat(codeCell.ChildNodes
+            .SkipWhile(node => node != widget)
+            .Skip(1)
+            .TakeWhile(node => node is not IElement { LocalName: "a" })
+            .OfType<IText>()
+            .Select(node => node.TextContent)));
+        return region.Length == 0 ? null : region;
+    }
+
+    private static string? ReadDateAdded(IElement codeCell, IElement widget)
+    {
+        var text = NormalizeSpace(string.Join(" ", codeCell.ChildNodes
+            .Where(node => node != widget && node is not IElement { LocalName: "a" })
+            .Select(node => node.TextContent)));
+        var labels = Regex.Matches(text, @"\bDate Added\b", HeadingOptions);
+        if (labels.Count == 0)
+        {
+            return null;
+        }
+
+        var label = labels[0];
+        var dateText = Regex.Replace(text[(label.Index + label.Length)..], @"\s*\(NEW\)\s*\z", "", HeadingOptions);
+        var date = Regex.Match(dateText, @"\A\s*:\s*([0-9]{1,2})/([0-9]{1,2})\s*\z");
+        if (labels.Count != 1 || !date.Success ||
+            !DateOnly.TryParseExact($"2000-{date.Groups[1].Value}-{date.Groups[2].Value}", "yyyy-M-d",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var monthDay))
+        {
+            throw new InvalidDataException("Expected one valid month/day next to Date Added.");
+        }
+
+        return monthDay.ToString("MM-dd", CultureInfo.InvariantCulture);
+    }
+
+    private static PromoCodeReward ReadPetitPlanetReward(IElement reward, Uri articleUrl)
+    {
+        var images = reward.QuerySelectorAll("img");
+        var links = reward.QuerySelectorAll("a[href]");
+        var match = Regex.Match(ReadText(reward), @"\A(.+)[x×]\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\z", HeadingOptions);
+        if (images.Length != 1 || links.Length > 1 || !match.Success || string.IsNullOrWhiteSpace(match.Groups[1].Value) ||
+            !long.TryParse(match.Groups[2].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var quantity) || quantity <= 0)
+        {
+            throw new InvalidDataException("Expected one reward image, a visible name and a positive quantity.");
+        }
+
+        return new PromoCodeReward(match.Groups[1].Value.TrimEnd(), quantity,
+            ReadWebUrl(articleUrl, links.FirstOrDefault()?.GetAttribute("href")),
+            ReadWebUrl(articleUrl, images[0].GetAttribute("data-src")));
     }
 
     private static PromoCodeReward ReadReward(IElement reward, Uri articleUrl)
@@ -207,6 +284,11 @@ public sealed class Game8PageParser
             throw new InvalidDataException($"Game8 lists contradictory expiry times for {first.Code}.");
         }
 
+        if (first.Game8DateAdded is not null && second.Game8DateAdded is not null && first.Game8DateAdded != second.Game8DateAdded)
+        {
+            throw new InvalidDataException($"Game8 lists contradictory added dates for {first.Code}.");
+        }
+
         return first with
         {
             Region = first.Region ?? second.Region,
@@ -214,6 +296,7 @@ public sealed class Game8PageParser
             Sections = first.Sections | second.Sections,
             Note = first.Note ?? second.Note,
             ExpiresAt = first.ExpiresAt ?? second.ExpiresAt,
+            Game8DateAdded = first.Game8DateAdded ?? second.Game8DateAdded,
             DeclaredExpired = first.DeclaredExpired || second.DeclaredExpired
         };
     }
