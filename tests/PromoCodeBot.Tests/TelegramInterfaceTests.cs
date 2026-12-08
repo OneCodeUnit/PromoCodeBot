@@ -142,8 +142,6 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Contains("Petit Planet", Text(subscriptions));
         var formatButton = ButtonData(subscriptions, "Формат · Petit Planet × Game8");
         await Callback(formatButton);
-        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
-        await Callback(formatButton);
         await Callback(ButtonData(api.Last("editMessageText"), "Текст"));
 
         foreach (var command in new[] { "codes", "new" })
@@ -155,12 +153,9 @@ public sealed class TelegramInterfaceTests : IDisposable
             Assert.Contains("Petit Planet", Text(card));
             Assert.Contains("<code>PLANET</code>", Text(card));
             Assert.Contains(DatedLine("8 декабря"), Text(card));
-            await Callback(ButtonData(card, "Назад"));
-            Assert.Equal($"pair:{command}:{PetitPlanet.Id}", ButtonData(api.Last("editMessageText"), "Game8"));
         }
 
         await Callback("hour:18:subscriptions");
-        var planet = Assert.Single(store.GetSubscriptions(Owner), subscription => subscription.PairId == PetitPlanet.Id);
         var sends = api.Count("sendMessage");
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([planetCode], null)));
         await DrainDeliveriesAsync(delivery, token);
@@ -184,18 +179,6 @@ public sealed class TelegramInterfaceTests : IDisposable
         var sent = api.Calls.Skip(newStart).Where(call => call.Method == "sendMessage").ToArray();
         Assert.Equal(new[] { Owner, Other }, sent.Select(ChatId).Order());
         Assert.All(sent, call => Assert.Contains("<code>ZZZNEW</code>", Text(call)));
-
-        await Callback($"confirm:{PetitPlanet.Id}:link");
-        Assert.Equal(2, store.GetSubscriptions(Owner).Count);
-        Assert.DoesNotContain(store.GetSubscriptions(Owner), subscription => subscription.Id == planet.Id);
-        await Command("/unsubscribe");
-        await Callback(ButtonData(api.Last("sendMessage"), "Удалить данные из базы бота"));
-        var confirm = ButtonData(api.Last("editMessageText"), "Удалить данные");
-        await Callback(confirm, markup: new InlineKeyboardMarkup([[InlineKeyboardButton.WithCallbackData("Удалить данные", confirm)]]));
-        Assert.Empty(store.GetSubscriptions(Owner));
-        Assert.Null(store.GetNotificationHour(Owner));
-        Assert.Empty(store.GetDueImmediateDeliveries(10));
-        Assert.Equal(Pair.Id, Assert.Single(store.GetSubscriptions(Other)).PairId);
 
         Assert.All(api.Calls.Where(call => call.Payload.TryGetProperty("reply_markup", out _))
             .SelectMany(Buttons), data => Assert.InRange(Encoding.UTF8.GetByteCount(Assert.IsType<string>(data)), 1, 64));

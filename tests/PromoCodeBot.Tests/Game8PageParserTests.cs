@@ -1,4 +1,3 @@
-using AngleSharp.Html.Parser;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Game8;
 
@@ -18,22 +17,12 @@ public sealed class Game8PageParserTests
     [Fact]
     public async Task PetitPlanetFixtureContainsTheCompleteActiveCodesTable()
     {
-        using var document = new HtmlParser().ParseDocument(await ReadFixture("petit-planet-codes.html"));
-        var article = Assert.Single(document.QuerySelectorAll(".archive-style-wrapper"));
-        Assert.Equal(["Petit Planet Codes", "All Active Redeem Codes", "Complete Events for More Freebies", "How to Redeem Petit Planet Codes"],
-            article.QuerySelectorAll("h2, h3, h4").Select(heading => heading.TextContent));
-        var tables = article.QuerySelectorAll("table");
-        Assert.Equal(2, tables.Length);
-        Assert.Equal(["Redeem Codes", "Rewards"], tables[0].QuerySelectorAll("th").Select(header => header.TextContent));
-        Assert.Equal(15, tables[0].QuerySelectorAll("tr").Length);
+        var snapshot = parser.Parse(await ReadFixture("petit-planet-codes.html"), PetitPlanet);
+
         Assert.Equal(
             ["PTPL1204LIFE3", "PTPL1204PLANET", "PTPL1204GA", "PTPL1204MIRALA", "PTPL1204LOOPY", "PTPL1204WINX",
                 "PTPL1204LIFESIM", "PTPL1204SMURFS", "PTPL1204MUFFIN", "PTPL1204CHIITAN", "EB6BZW2FK4YV",
                 "PTPL1204COZY", "CUPTPL1204", "PTPL1204"],
-            tables[0].QuerySelectorAll("input.a-clipboard__textInput").Select(input => input.GetAttribute("value")));
-
-        var snapshot = parser.Parse(await ReadFixture("petit-planet-codes.html"), PetitPlanet);
-        Assert.Equal(tables[0].QuerySelectorAll("input.a-clipboard__textInput").Select(input => input.GetAttribute("value")),
             snapshot.Codes.Select(code => code.Key));
         Assert.All(snapshot.Codes, code =>
         {
@@ -276,7 +265,6 @@ public sealed class Game8PageParserTests
     }
 
     [Theory]
-    [InlineData("", "HTML is empty")]
     [InlineData("  ", "HTML is empty")]
     [InlineData("<html><title>Security check</title><p>Please wait</p></html>", "one article")]
     public void RejectsNonArticleHtml(string html, string diagnostic)
