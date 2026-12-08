@@ -2,6 +2,11 @@ services:
   bot:
     image: "${PROMOCODEBOT_IMAGE:?Set PROMOCODEBOT_IMAGE}"
     restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       Storage__DatabasePath: "${PROMOCODEBOT_DATABASE_PATH:-/app/data/promocodebot.db}"
       Storage__DatabaseKeyFile: /run/secrets/database_key

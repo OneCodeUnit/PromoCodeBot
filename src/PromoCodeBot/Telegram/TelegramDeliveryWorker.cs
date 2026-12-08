@@ -97,16 +97,16 @@ internal sealed class TelegramDeliveryWorker(
         {
             await messages.SendTextAsync(part.Subscription.ChatId, TelegramCards.FilterSavedLinks(pair, part.Html), token);
             var sentAt = RecordAttempt();
-            logger.LogInformation("Telegram sent promo code notification {PlanId}, part {Part}/{PartCount}, for {PairId} to chat {ChatId}.",
-                part.PlanId, part.Index + 1, part.Count, pair.Id, part.Subscription.ChatId);
+            logger.LogInformation("Telegram sent promo code notification {PlanId}, part {Part}/{PartCount}, for {PairId}.",
+                part.PlanId, part.Index + 1, part.Count, pair.Id);
             store.CompleteDeliveryPart(part, sentAt + ChatInterval);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode == 403)
         {
             RecordAttempt();
             var blocked = store.BlockDeliveries(part.Subscription);
-            logger.LogWarning("Telegram refused promo code notification {PlanId} for {PairId} to chat {ChatId} (403). Deliveries blocked: {Blocked}.",
-                part.PlanId, pair.Id, part.Subscription.ChatId, blocked);
+            logger.LogWarning("Telegram refused promo code notification {PlanId} for {PairId} (403). Deliveries blocked: {Blocked}.",
+                part.PlanId, pair.Id, blocked);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode is 429 or 401)
         {
@@ -114,15 +114,15 @@ internal sealed class TelegramDeliveryWorker(
             var seconds = exception.ErrorCode == 429 ? Math.Max(1, exception.Parameters?.RetryAfter ?? 30) : 60;
             var retryAt = attemptedAt.AddSeconds(seconds);
             store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval, global: true);
-            logger.LogWarning("Telegram deferred promo code notification {PlanId} for {PairId} to chat {ChatId} until {RetryAt:O} (API status {Status}).",
-                part.PlanId, pair.Id, part.Subscription.ChatId, retryAt, exception.ErrorCode);
+            logger.LogWarning("Telegram deferred promo code notification {PlanId} for {PairId} until {RetryAt:O} (API status {Status}).",
+                part.PlanId, pair.Id, retryAt, exception.ErrorCode);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode is >= 400 and < 500)
         {
             var attemptedAt = RecordAttempt();
             store.CancelDeliveryPlan(part, attemptedAt + ChatInterval);
-            logger.LogWarning("Telegram cancelled promo code notification {PlanId} for {PairId} to chat {ChatId} (API status {Status}).",
-                part.PlanId, pair.Id, part.Subscription.ChatId, exception.ErrorCode);
+            logger.LogWarning("Telegram cancelled promo code notification {PlanId} for {PairId} (API status {Status}).",
+                part.PlanId, pair.Id, exception.ErrorCode);
         }
         catch (Exception exception) when (!token.IsCancellationRequested &&
             exception is ApiRequestException or RequestException or HttpRequestException or OperationCanceledException)
@@ -131,8 +131,8 @@ internal sealed class TelegramDeliveryWorker(
             var seconds = Math.Min(300, 5 * (1 << Math.Min(part.Failures, 6)));
             var retryAt = attemptedAt.AddSeconds(seconds);
             store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval);
-            logger.LogWarning("Telegram promo code notification {PlanId} for {PairId} to chat {ChatId} will retry at {RetryAt:O} after {ErrorType}.",
-                part.PlanId, pair.Id, part.Subscription.ChatId, retryAt, exception.GetType().Name);
+            logger.LogWarning("Telegram promo code notification {PlanId} for {PairId} will retry at {RetryAt:O} after {ErrorType}.",
+                part.PlanId, pair.Id, retryAt, exception.GetType().Name);
         }
 
         return timeProvider.GetUtcNow();

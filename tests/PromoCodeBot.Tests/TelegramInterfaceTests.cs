@@ -314,7 +314,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
-    public async Task LogsCommandsAndPromoCodeDeliveryWithoutLoggingUserInputOrCodeText()
+    public async Task LogsCommandsAndPromoCodeDeliveryWithoutChatIdsOrUserContent()
     {
         var sink = new TestLogSink();
         using var serilog = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
@@ -346,12 +346,13 @@ public sealed class TelegramInterfaceTests : IDisposable
             messages, [Pair], clock, factory.CreateLogger<TelegramDeliveryWorker>());
         await delivery.RunOneAsync(token);
 
-        Assert.Contains(sink.Messages, message => message.Contains($"Telegram command /\"codes\" in chat {Owner}."));
-        Assert.Contains(sink.Messages, message => message.Contains($"Telegram menu action \"unknown\" in chat {Owner}."));
+        Assert.Contains(sink.Messages, message => message.Contains("Telegram command /\"codes\"."));
+        Assert.Contains(sink.Messages, message => message.Contains("Telegram menu action \"unknown\"."));
         Assert.Contains(sink.Messages, message => message.Contains("Telegram sent promo code card"));
         Assert.Contains(sink.Messages, message => message.Contains("Telegram sent promo code notification"));
         Assert.All(sink.Messages, message =>
         {
+            Assert.DoesNotContain(FormattableString.Invariant($"{Owner}"), message);
             Assert.DoesNotContain("private-argument", message);
             Assert.DoesNotContain("private-callback", message);
             Assert.DoesNotContain("PRIVATECODE", message);

@@ -49,14 +49,14 @@ internal sealed class TelegramUpdateHandler(
                 return;
             }
 
-            logger?.LogInformation("Telegram menu action {Action} in chat {ChatId}.", action, origin.Chat.Id);
+            logger?.LogInformation("Telegram menu action {Action}.", action);
             await bot.AnswerCallbackQuery(callback.Id, cancellationToken: cancellationToken);
             await HandleActionAsync(new ChatTarget(origin.Chat.Id, origin.MessageId, cancellationToken), fields);
         }
         else if (update.Message is { Chat.Type: ChatType.Private, Text: { } text } message &&
             ReadCommand(text, botUsername) is { } command)
         {
-            logger?.LogInformation("Telegram command /{Command} in chat {ChatId}.", command, message.Chat.Id);
+            logger?.LogInformation("Telegram command /{Command}.", command);
             await HandleActionAsync(new ChatTarget(message.Chat.Id, null, cancellationToken), [command]);
         }
     }

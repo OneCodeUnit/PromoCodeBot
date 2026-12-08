@@ -48,14 +48,14 @@ internal sealed class TelegramMessages(ITelegramBotClient bot, ILogger<TelegramM
         if (target.MessageId is null)
         {
             logger?.LogInformation(
-                "Telegram sent promo code card {Part}/{PartCount} for {PairId} (/{Command}) to chat {ChatId}.",
-                page + 1, count, pairId, command, target.Id);
+                "Telegram sent promo code card {Part}/{PartCount} for {PairId} (/{Command}).",
+                page + 1, count, pairId, command);
         }
         else
         {
             logger?.LogInformation(
-                "Telegram updated promo code card {Part}/{PartCount} for {PairId} (/{Command}) in chat {ChatId}.",
-                page + 1, count, pairId, command, target.Id);
+                "Telegram updated promo code card {Part}/{PartCount} for {PairId} (/{Command}).",
+                page + 1, count, pairId, command);
         }
     }
 
