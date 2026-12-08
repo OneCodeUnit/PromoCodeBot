@@ -37,12 +37,13 @@ Telegram-бот для промокодов **Zenless Zone Zero** и **Petit Pla
    cp .env.example .env
    ```
 
-3. Сгенерируйте ключ командой `openssl rand -hex 32` или выполните `[Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` в PowerShell 7. Заполните в `.env` три переменные, подставив свои токен и ключ.
+3. Укажите в `.env` токен и пути на хосте Docker. Перед первым запуском создайте каталог данных и файл ключа. Для новой базы сгенерируйте ключ командой `openssl rand -hex 32` и сохраните его одной строкой в этом файле. Пользователю контейнера нужны права записи в каталог данных и чтения файла ключа.
 
    ```dotenv
    PROMOCODEBOT_IMAGE=promocodebot:local
    TELEGRAM_BOT_TOKEN=<токен от BotFather>
-   PROMOCODEBOT_DATABASE_KEY=<сгенерированный ключ>
+   PROMOCODEBOT_DATA_DIR=<папка бота>/data
+   PROMOCODEBOT_DATABASE_KEY_FILE=<папка бота>/secrets/database_key
    ```
 
 4. Соберите образ и запустите контейнер из корня проекта.
@@ -62,11 +63,12 @@ Telegram-бот для промокодов **Zenless Zone Zero** и **Petit Pla
 | `PROMOCODEBOT_IMAGE` | `ghcr.io/onecodeunit/promocodebot:latest` | Образ для запуска. Для локальной сборки укажите `promocodebot:local`. |
 | `PROMOCODEBOT_CHECK_TIME` | `09:00` | Середина ежедневного окна проверки Game8. Для каждой игры время выбирается в пределах часа до или после неё. |
 | `PROMOCODEBOT_TIME_ZONE` | `Europe/Moscow` | Часовой пояс проверок и меню уведомлений. |
-| `PROMOCODEBOT_DATA_VOLUME` | `<имя проекта>_data` | Именованный том с базой и файлами журнала. Укажите его явно, если нужно подключить существующий том. |
+| `PROMOCODEBOT_DATA_DIR` | `<папка бота>/data` | Каталог хоста с базой и журналами, подключается к `/app/data`. |
+| `PROMOCODEBOT_DATABASE_KEY_FILE` | `<папка бота>/secrets/database_key` | Файл ключа на хосте, доступный боту по пути `/run/secrets/database_key`. |
 
-Зашифрованная база SQLite хранится в `/app/data/promocodebot.db`, а файлы журнала приложения — в `/app/data/logs/`. При переопределении путей в `.env` оставьте их внутри `/app/data`, чтобы данные сохранялись в постоянном томе. Храните `.env` в закрытом доступе и держите резервную копию ключа отдельно от резервной копии базы. Для доступа к существующей базе нужен тот же ключ.
+Внутри контейнера база SQLite хранится в `/app/data/promocodebot.db`, журналы — в `/app/data/logs/`. Храните резервную копию ключа отдельно от резервной копии базы.
 
-Чтобы обновить экземпляр, обновите исходники и повторите `docker build` и `docker compose up -d --pull never` с тем же `.env` и томом. Для остановки используйте `docker compose down`. Команда `docker compose down -v` удаляет том вместе с базой и журналами.
+Чтобы обновить экземпляр, обновите исходники и повторите `docker build` и `docker compose up -d --pull never` с тем же каталогом данных и файлом ключа. Для остановки используйте `docker compose down`.
 
 Если образ опубликован в GHCR, оставьте `PROMOCODEBOT_IMAGE` закомментированной для тега `latest` или укажите полный адрес образа с нужным тегом. Для запуска и обновления выполните `docker compose pull` и `docker compose up -d`. Образы Linux `amd64` публикуются через CI при отправке релизного тега вида `v1.2.3`.
 

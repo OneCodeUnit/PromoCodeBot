@@ -25,7 +25,11 @@ services:
       HTTPS_PROXY: "${HTTPS_PROXY:-}"
       NO_PROXY: "${NO_PROXY:-}"
     volumes:
-      - data:/app/data
+      - type: bind
+        source: "${PROMOCODEBOT_DATA_DIR:-}"
+        target: /app/data
+        bind:
+          create_host_path: false
     secrets:
       - database_key
     networks:
@@ -33,11 +37,7 @@ services:
 
 secrets:
   database_key:
-    environment: PROMOCODEBOT_DATABASE_KEY
-
-volumes:
-  data:
-    name: "${PROMOCODEBOT_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_data}"
+    file: "${PROMOCODEBOT_DATABASE_KEY_FILE:-}"
 
 networks:
   proxy:
