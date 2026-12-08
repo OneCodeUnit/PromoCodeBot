@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Scheduling;
@@ -606,6 +605,40 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Contains("OLD", Assert.Single(deliveries, job => job.Kind == DeliveryKind.Welcome).Codes.Select(code => code.Key));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SignupAndRefreshQueueEachCodeExactlyOnceInEitherOrder(bool subscribeFirst)
+    {
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("OLD"))));
+        var nextDay = AdvanceDay();
+        if (subscribeFirst)
+        {
+            Assert.True(store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Created);
+        }
+
+        Assert.True(store.ApplySnapshot(Pair, nextDay, 1, Snapshot(Code("OLD"), Code("NEW"))));
+        if (!subscribeFirst)
+        {
+            Assert.True(store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Created);
+        }
+
+        var jobs = store.GetDueImmediateDeliveries(10);
+        var welcome = Assert.Single(jobs, job => job.Kind == DeliveryKind.Welcome);
+        var newCodes = jobs.Where(job => job.Kind == DeliveryKind.NewCodes).ToArray();
+        if (subscribeFirst)
+        {
+            Assert.Equal(2, jobs.Count);
+            Assert.Equal("OLD", Assert.Single(welcome.Codes).Key);
+            Assert.Equal("NEW", Assert.Single(Assert.Single(newCodes).Codes).Key);
+        }
+        else
+        {
+            Assert.Single(jobs);
+            Assert.Equal(["OLD", "NEW"], welcome.Codes.Select(code => code.Key));
+        }
+    }
+
     [Fact]
     public void FailureToQueueRollsBackSnapshotAndCycleCompletion()
     {
@@ -746,26 +779,4 @@ public sealed class PromoCodeStoreTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private sealed class TimerClock(DateTimeOffset now) : TimeProvider
-    {
-        public Channel<TestTimer> Timers { get; } = Channel.CreateUnbounded<TestTimer>();
-        public DateTimeOffset Now { get; set; } = now;
-        public override DateTimeOffset GetUtcNow() => Now;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = new TestTimer(callback, state, dueTime);
-            Timers.Writer.TryWrite(timer);
-            return timer;
-        }
-    }
-
-    private sealed class TestTimer(TimerCallback callback, object? state, TimeSpan dueAfter) : ITimer
-    {
-        public TimeSpan DueAfter { get; } = dueAfter;
-        public void Fire() => callback(state);
-        public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
-        public void Dispose() { }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
 }

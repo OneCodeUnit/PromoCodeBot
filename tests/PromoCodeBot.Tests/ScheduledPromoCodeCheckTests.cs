@@ -375,18 +375,45 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         Assert.Equal(1, store.GetLatestCheck(Pair.Id)?.Attempt);
     }
 
-    [Fact]
-    public async Task TimeoutSchedulesRetryButHostCancellationDoesNotRecordAnAttempt()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InterruptedBodyReadPreservesCatalogAndOnlyTimeoutRecordsAFailure(bool stopHost)
     {
-        using var client = new HttpClient(new StubHandler(() => throw new OperationCanceledException()));
+        using var stopped = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stopped.CancelAfter(TimeSpan.FromSeconds(10));
+        var html = await ReadFixture(stopped.Token);
+        var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
+        using var client = new HttpClient(handler) { Timeout = stopHost ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(2) };
         var check = CreateCheck(client, store);
-        using var stopped = new CancellationTokenSource();
-        await stopped.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.RunIfDueAsync(Pair, stopped.Token));
-        Assert.Null(store.GetLatestCheck(Pair.Id));
+        clock.Now = await check.RunIfDueAsync(Pair, stopped.Token);
+        var previousCheck = store.GetLatestCheck(Pair.Id);
+        var previousCatalog = store.GetCatalog(Pair.Id);
+        var body = new WaitingHtmlContent();
+        handler.Response = () => new HttpResponseMessage(HttpStatusCode.OK) { Content = body };
 
-        Assert.Equal(Utc(7, 6), await check.RunIfDueAsync(Pair, TestContext.Current.CancellationToken));
-        Assert.Equal("Game8 request timed out.", store.GetLatestCheck(Pair.Id)?.Diagnostic);
+        var attempt = check.RunIfDueAsync(Pair, stopped.Token);
+        await body.Reading.WaitAsync(stopped.Token);
+
+        if (stopHost)
+        {
+            await stopped.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => attempt);
+            Assert.Equal(previousCheck, store.GetLatestCheck(Pair.Id));
+        }
+        else
+        {
+            Assert.Equal(clock.Now.AddHours(1), await attempt);
+            var failure = Assert.IsType<CheckCycle>(store.GetLatestCheck(Pair.Id));
+            Assert.Equal(CheckResult.Retry, failure.Result);
+            Assert.Equal("Game8 request timed out.", failure.Diagnostic);
+        }
+
+        Assert.True(body.ReadWasCancelled);
+        Assert.Equal(2, handler.Calls);
+        var catalog = store.GetCatalog(Pair.Id);
+        Assert.Equal(previousCatalog.LastSuccessfulAt, catalog.LastSuccessfulAt);
+        Assert.Equal(previousCatalog.ActiveCodes.Select(code => code.Key), catalog.ActiveCodes.Select(code => code.Key));
     }
 
     [Fact]
@@ -454,6 +481,39 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             Calls++;
             return Task.FromResult(Response());
+        }
+    }
+
+    private sealed class WaitingHtmlContent : HttpContent
+    {
+        private readonly TaskCompletionSource reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Reading => reading.Task;
+        public bool ReadWasCancelled { get; private set; }
+
+        public WaitingHtmlContent() =>
+            Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/html");
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            Assert.True(cancellationToken.CanBeCanceled);
+            reading.SetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            finally
+            {
+                ReadWasCancelled = cancellationToken.IsCancellationRequested;
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
         }
     }
 

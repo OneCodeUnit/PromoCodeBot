@@ -156,10 +156,9 @@ public sealed class TelegramInterfaceTests : IDisposable
         }
 
         await Callback("hour:18:subscriptions");
-        var sends = api.Count("sendMessage");
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([planetCode], null)));
-        await DrainDeliveriesAsync(delivery, token);
-        Assert.Equal(sends, api.Count("sendMessage"));
+        Assert.Empty(store.GetDueHourlyDeliveries(clock.Now.AddDays(1)));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
 
         await Command("/unsubscribe");
         await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet × Game8"));
@@ -878,52 +877,57 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
-    public async Task SenderWakesForWelcomeAndSkipsAStoredPlanAfterUnsubscription()
+    public async Task SenderSkipsAStoredPlanAfterUnsubscription()
     {
         Apply(Code("ALPHA"));
-        using var delivery = CreateDeliveryWorker();
-        var token = TestContext.Current.CancellationToken;
-        Assert.Null(await delivery.RunOneAsync(token));
         var subscription = store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text).Subscription;
-        await delivery.RunOneAsync(token);
-        Assert.Contains("<code>ALPHA</code>", Text(api.Last("sendMessage")));
-
-        clock.Now = clock.Now.AddDays(1);
-        Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([Code("BETA")], null)));
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
         store.PlanDelivery([job], (kind, items) => TelegramCards.Plan(Pair, kind, items));
         Assert.True(store.Unsubscribe(Owner, Pair.Id, subscription.Id));
-        await delivery.RunOneAsync(token);
 
-        Assert.Equal(1, api.Count("sendMessage"));
+        using var delivery = CreateDeliveryWorker();
+        await delivery.RunOneAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, api.Count("sendMessage"));
         Assert.Null(store.GetNextDeliveryPlan());
     }
 
     [Fact]
-    public async Task HostedWorkerDeliversAWelcomeAddedWhileIdle()
+    public async Task HostedWorkerWakesForAWelcomeWhileWaitingForAFutureDelivery()
     {
-        Apply(Code("ALPHA"));
-        using var delivery = CreateDeliveryWorker();
+        var backgroundClock = new TimerClock(clock.Now);
+        var storage = new PromoCodeStore(new SqliteDatabase(path, DatabaseKey), backgroundClock, Moscow);
+        Assert.True(storage.ApplySnapshot(Pair.Id, FirstDay, 1, new PromoCodeSnapshot([Code("ALPHA")], null)));
+        storage.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
+        var job = Assert.Single(storage.GetDueImmediateDeliveries(10));
+        storage.PlanDelivery([job], (kind, items) => TelegramCards.Plan(Pair, kind, items));
+        var pending = Assert.IsType<DeliverySlot>(storage.GetNextDeliveryPlan());
+        var part = Assert.IsType<DeliveryPart>(storage.GetDeliveryPart(pending.Id));
+        var retryDelay = TimeSpan.FromMinutes(10);
+        storage.RetryDeliveryPart(part, backgroundClock.Now + retryDelay, backgroundClock.Now);
+
+        using var delivery = new TelegramDeliveryWorker(storage, new HourlyNotificationQueue(storage, backgroundClock, Moscow),
+            new TelegramMessages(bot), Pairs, backgroundClock, NullLogger<TelegramDeliveryWorker>.Instance);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        api.OverrideSend = _ =>
-        {
-            sent.TrySetResult();
-            return null;
-        };
         await delivery.StartAsync(timeout.Token);
         try
         {
-            store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
-            await sent.Task.WaitAsync(timeout.Token);
-            while (store.GetNextDeliveryPlan() is not null)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
-            }
+            var hourlyWait = await backgroundClock.Timers.Reader.ReadAsync(timeout.Token);
+            var senderWait = await backgroundClock.Timers.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(TimeSpan.FromHours(1), hourlyWait.DueAfter);
+            Assert.Equal(retryDelay, senderWait.DueAfter);
+            Assert.Equal(0, api.Count("sendMessage"));
 
-            Assert.Contains("code=ALPHA", Text(api.Last("sendMessage")));
-            Assert.Empty(store.GetDueImmediateDeliveries(10));
+            storage.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+            var resumedWait = await backgroundClock.Timers.Reader.ReadAsync(timeout.Token);
+
+            var welcome = Assert.Single(api.Calls, call => call.Method == "sendMessage");
+            Assert.Equal(Owner, ChatId(welcome));
+            Assert.Contains("code=ALPHA", Text(welcome));
+            Assert.Equal(retryDelay, resumedWait.DueAfter);
+            Assert.Equal(pending.Id, storage.GetNextDeliveryPlan()?.Id);
+            Assert.Empty(storage.GetDueImmediateDeliveries(10));
         }
         finally
         {
