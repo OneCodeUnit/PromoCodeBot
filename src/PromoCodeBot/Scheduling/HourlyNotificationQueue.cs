@@ -4,6 +4,7 @@ namespace PromoCodeBot.Scheduling;
 
 public sealed class HourlyNotificationQueue(PromoCodeStore store, TimeProvider timeProvider, TimeZoneInfo timeZone)
 {
+    /// <summary>Ожидает наступления часовых рассылок и запускает обработку готовых групп уведомлений.</summary>
     public async Task RunAsync(
         Func<HourlyDeliveryGroup, CancellationToken, Task> deliver, CancellationToken stoppingToken)
     {

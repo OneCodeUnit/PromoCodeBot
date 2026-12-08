@@ -32,6 +32,7 @@ public sealed record HourlyDeliveryGroup(Subscription Subscription, IReadOnlyLis
 
 public sealed partial class PromoCodeStore
 {
+    /// <summary>Создаёт подписку и ставит приветственную отправку в очередь в рамках одной транзакции.</summary>
     public SubscriptionResult Subscribe(long chatId, string pairId, SubscriptionFormat format)
     {
         using var connection = database.Open();
@@ -66,6 +67,7 @@ public sealed partial class PromoCodeStore
         return new SubscriptionResult(subscription, created, status);
     }
 
+    /// <summary>Возвращает все подписки чата, включая выбранный формат получения кодов.</summary>
     public IReadOnlyList<Subscription> GetSubscriptions(long chatId)
     {
         using var connection = database.Open();
@@ -73,6 +75,7 @@ public sealed partial class PromoCodeStore
         return ReadSubscriptions(transaction, chatId);
     }
 
+    /// <summary>Меняет формат конкретной подписки только при совпадении чата, пары и её идентификатора.</summary>
     public bool ChangeFormat(long chatId, string pairId, long subscriptionId, SubscriptionFormat format)
     {
         using var connection = database.Open();
@@ -85,6 +88,7 @@ public sealed partial class PromoCodeStore
         return changed;
     }
 
+    /// <summary>Удаляет указанную подписку; связанные задания доставки удаляются ограничениями базы данных.</summary>
     public bool Unsubscribe(long chatId, string pairId, long subscriptionId)
     {
         using var connection = database.Open();
@@ -102,6 +106,7 @@ public sealed partial class PromoCodeStore
         return removed;
     }
 
+    /// <summary>Удаляет подписки, настройки уведомлений и связанные доставки указанного чата.</summary>
     internal void DeleteChatData(long chatId)
     {
         using var connection = database.Open();
@@ -124,18 +129,21 @@ public sealed partial class PromoCodeStore
         SignalDeliveryChange();
     }
 
+    /// <summary>Выбирает готовые немедленные отправки и отправки с истёкшей задержкой повтора.</summary>
     public IReadOnlyList<PendingDelivery> GetDueImmediateDeliveries(int limit)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         return ReadDueDeliveries(hourly: false, timeProvider.GetUtcNow(), limit);
     }
 
+    /// <summary>Группирует готовые почасовые отправки по подписке для объединения сообщений.</summary>
     public IReadOnlyList<HourlyDeliveryGroup> GetDueHourlyDeliveries(DateTimeOffset through) =>
         ReadDueDeliveries(hourly: true, through, limit: -1)
             .GroupBy(delivery => delivery.Subscription)
             .Select(group => new HourlyDeliveryGroup(group.Key, group.ToArray()))
             .ToArray();
 
+    // Почасовая выборка не включает задания с отложенным повтором: они отправляются по обычному расписанию повтора.
     private IReadOnlyList<PendingDelivery> ReadDueDeliveries(bool hourly, DateTimeOffset through, int limit)
     {
         var (lane, due) = hourly

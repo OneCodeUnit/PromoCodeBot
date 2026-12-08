@@ -16,6 +16,7 @@ public sealed record PromoCodePair(
         SourceUrl: new Uri("https://game8.co/games/Zenless-Zone-Zero/archives/435683"),
         RedemptionUrlTemplate: "https://zenless.hoyoverse.com/redemption?code={code}");
 
+    /// <summary>Подставляет код в ссылку погашения, предварительно кодируя его для URL.</summary>
     public Uri GetRedemptionUrl(string code) =>
         new(RedemptionUrlTemplate.Replace("{code}", Uri.EscapeDataString(code), StringComparison.Ordinal));
 }

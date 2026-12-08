@@ -16,6 +16,8 @@ public sealed partial class PromoCodeStore
 {
     private static readonly JsonSerializerOptions StoredJson = new() { IgnoreReadOnlyProperties = true };
 
+    /// <summary>Атомарно заменяет снимок каталога, фиксирует новые коды и ставит уведомления в очередь.</summary>
+    /// <returns><see langword="false"/>, если уже записана более новая попытка и снимок устарел.</returns>
     public bool ApplySnapshot(string pairId, DateOnly cycle, int attempt, PromoCodeSnapshot snapshot)
     {
         ValidateAttempt(attempt);
@@ -32,6 +34,7 @@ public sealed partial class PromoCodeStore
         var table = SqliteDatabase.CodesTable(transaction, pairId);
         var previous = ReadCurrentCodes(transaction, pairId, table)
             .ToDictionary(entry => entry.Code.Key, StringComparer.OrdinalIgnoreCase);
+        // Новым считается активный сейчас код, которого не было среди активных в предыдущем снимке.
         var appeared = snapshot.Codes.Where(code => code.IsActiveAt(now) &&
             (!previous.TryGetValue(code.Key, out var old) || !old.Code.IsActiveAt(now))).ToArray();
         var newKeys = appeared.Select(code => code.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);

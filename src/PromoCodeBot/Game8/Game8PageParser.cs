@@ -10,6 +10,8 @@ public sealed class Game8PageParser
 {
     private const RegexOptions HeadingOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
 
+    /// <summary>Извлекает действующие и трансляционные коды из ожидаемой структуры статьи Game8.</summary>
+    /// <remarks>При изменении разметки или неоднозначных данных парсер завершает разбор ошибкой, чтобы не сохранить неполный каталог.</remarks>
     public PromoCodeSnapshot Parse(string html, Uri articleUrl)
     {
         if (string.IsNullOrWhiteSpace(html))
@@ -51,6 +53,7 @@ public sealed class Game8PageParser
         var (livestreamCodes, livestreamNotes) = ReadSection(livestream, PromoCodeSection.Livestream, articleUrl);
         var alternativeNote = activeNotes.FirstOrDefault(note => ReadText(note).Contains("alternative codes", StringComparison.OrdinalIgnoreCase));
 
+        // Код может встречаться в обеих секциях: объединяем записи по ключу, не теряя награды и метаданные.
         var codes = new Dictionary<string, PromoCode>(StringComparer.OrdinalIgnoreCase);
         foreach (var code in activeCodes.Concat(livestreamCodes.Select(code => Game8LivestreamNotes.Apply(code, livestreamNotes))))
         {
@@ -104,6 +107,7 @@ public sealed class Game8PageParser
             throw new InvalidDataException($"Game8 {section} table must have Code and Rewards columns.");
         }
 
+        // Каждая строка проверяется отдельно, а номер строки добавляется к ошибке для диагностики изменений сайта.
         var codes = new List<PromoCode>(rows.Length - 1);
         for (var index = 1; index < rows.Length; index++)
         {

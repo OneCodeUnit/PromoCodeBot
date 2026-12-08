@@ -7,6 +7,8 @@ public sealed class Game8PageClient(HttpClient httpClient)
 {
     internal const int MaxHtmlBytes = 4 * 1024 * 1024;
 
+    /// <summary>Загружает страницу источника с ограничением времени и размера ответа.</summary>
+    /// <remarks>Ответ принимается только при HTTP 200 и типе text/html; ошибки сети и формата передаются вызывающему коду.</remarks>
     public async Task<string> GetHtmlAsync(PromoCodePair pair, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

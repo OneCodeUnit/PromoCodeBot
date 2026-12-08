@@ -4,6 +4,7 @@ namespace PromoCodeBot.Storage;
 
 public sealed partial class PromoCodeStore
 {
+    /// <summary>Возвращает локальный час рассылки либо null, если уведомления отправляются сразу.</summary>
     public int? GetNotificationHour(long chatId)
     {
         using var connection = database.Open();
@@ -11,6 +12,7 @@ public sealed partial class PromoCodeStore
         return ReadNotificationHour(transaction, chatId);
     }
 
+    /// <summary>Сохраняет или удаляет выбранный локальный час рассылки и обновляет ожидающие доставки.</summary>
     public bool SetNotificationHour(long chatId, int? localHour)
     {
         if (localHour is < 0 or > 23)

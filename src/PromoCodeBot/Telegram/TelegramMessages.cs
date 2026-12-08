@@ -13,6 +13,7 @@ internal sealed class TelegramMessages(ITelegramBotClient bot, ILogger<TelegramM
     private static readonly LinkPreviewOptions DisabledPreview = new() { IsDisabled = true };
     private static readonly InlineKeyboardMarkup EmptyKeyboard = new(Array.Empty<InlineKeyboardButton[]>());
 
+    /// <summary>Обновляет существующее меню или отправляет новое, если редактирование невозможно.</summary>
     public async Task<bool> MenuAsync(ChatTarget target, string html, InlineKeyboardMarkup? keyboard = null)
     {
         if (target.MessageId is not { } messageId)
@@ -35,6 +36,7 @@ internal sealed class TelegramMessages(ITelegramBotClient bot, ILogger<TelegramM
         }
     }
 
+    /// <summary>Отправляет карточки каталога как отдельные сообщения, сохраняя клавиатуру у последней карточки.</summary>
     public async Task ShowCatalogCardsAsync(
         ChatTarget target, string pairId, string command, IReadOnlyList<string> cards, InlineKeyboardMarkup keyboard)
     {
@@ -62,6 +64,7 @@ internal sealed class TelegramMessages(ITelegramBotClient bot, ILogger<TelegramM
         }
     }
 
+    /// <summary>Отправляет HTML-сообщение в чат без предпросмотра ссылок.</summary>
     public Task SendTextAsync(long chatId, string html, CancellationToken token) =>
         bot.SendMessage(chatId, html, parseMode: ParseMode.Html, linkPreviewOptions: DisabledPreview, cancellationToken: token);
 }

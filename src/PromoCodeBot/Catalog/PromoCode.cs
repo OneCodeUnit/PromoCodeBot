@@ -17,6 +17,7 @@ public sealed record PromoCode(
     DateTimeOffset? ExpiresAt,
     bool DeclaredExpired)
 {
+    /// <summary>Проверяет, можно ли показывать код в указанный момент с учётом срока и статуса источника.</summary>
     public bool IsActiveAt(DateTimeOffset now) =>
         !DeclaredExpired && (ExpiresAt is null || now < ExpiresAt);
 }

@@ -20,6 +20,7 @@ internal sealed class TelegramUpdateHandler(
     private const string ConfirmDataDeletion = "confirm-delete-data";
     private readonly Dictionary<string, PromoCodePair> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
 
+    /// <summary>Обрабатывает команды, текст и нажатия кнопок, проверяя входные данные и владельца подписки.</summary>
     public async Task HandleAsync(Update update, string? botUsername, CancellationToken cancellationToken)
     {
         if (update.CallbackQuery is { } callback)
@@ -60,6 +61,7 @@ internal sealed class TelegramUpdateHandler(
         }
     }
 
+    // Маршрутизация callback-команд одновременно проверяет структуру данных и наличие указанной игры/подписки.
     private Task HandleActionAsync(ChatTarget target, string[] fields) => fields switch
     {
         ["start"] => StartAsync(target),
@@ -208,6 +210,7 @@ internal sealed class TelegramUpdateHandler(
                 WithBack(back, [Button("Отписаться", FormattableString.Invariant($"confirm-delete:{pair.Id}:{enrollment}"))]))
             : ShowStaleButtonAsync(target);
 
+    // Идентификаторы из старых кнопок считаются недействительными, если подписка уже удалена или заменена.
     private bool OwnsSubscription(ChatTarget target, PromoCodePair pair, long enrollment) =>
         store.GetSubscriptions(target.Id).Any(subscription => subscription.PairId == pair.Id && subscription.Id == enrollment);
 

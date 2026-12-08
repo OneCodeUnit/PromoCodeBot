@@ -17,6 +17,7 @@ public sealed record CheckCycle(
 public sealed partial class PromoCodeStore(
     SqliteDatabase database, TimeProvider timeProvider, TimeZoneInfo timeZone, ILogger<PromoCodeStore>? logger = null)
 {
+    /// <summary>Возвращает последний сохранённый результат проверки источника.</summary>
     public CheckCycle? GetLatestCheck(string pairId)
     {
         using var connection = database.Open();
@@ -24,6 +25,7 @@ public sealed partial class PromoCodeStore(
         return ReadLatestCheck(transaction, pairId);
     }
 
+    /// <summary>Сохраняет сбой попытки и время повтора, если запись не вытеснена более новой попыткой.</summary>
     public bool RecordCheckFailure(string pairId, DateOnly cycle, int attempt, DateTimeOffset? nextAttemptAt, string diagnostic)
     {
         ValidateAttempt(attempt);

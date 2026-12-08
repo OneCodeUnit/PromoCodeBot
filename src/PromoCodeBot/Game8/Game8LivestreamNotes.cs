@@ -13,6 +13,8 @@ internal static class Game8LivestreamNotes
     private static readonly string[] DateFormats = ["MMMM d, yyyy", "MMMM dd, yyyy", "MMM d, yyyy", "MMM dd, yyyy"];
     private static readonly string[] TimeFormats = ["h:mm tt", "hh:mm tt", "H:mm", "HH:mm"];
 
+    /// <summary>Дополняет код пояснениями и сроком действия из текста под таблицей трансляционных кодов.</summary>
+    /// <remarks>Отсутствующее или противоречивое объяснение считается ошибкой, чтобы не выдавать неверный срок действия.</remarks>
     public static PromoCode Apply(PromoCode code, IElement[] notes)
     {
         var paragraphs = notes.Where(note => note.QuerySelectorAll("b").Any(bold =>
@@ -57,6 +59,7 @@ internal static class Game8LivestreamNotes
 
     private static IEnumerable<DateTimeOffset> ReadDeadlines(IElement paragraph)
     {
+        // Дата и время в статье находятся в соседних выделенных полях; срок сохраняется с исходным UTC-смещением.
         var fields = paragraph.QuerySelectorAll("b");
         for (var index = 0; index + 1 < fields.Length; index++)
         {

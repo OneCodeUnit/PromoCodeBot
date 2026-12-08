@@ -12,6 +12,7 @@ public sealed class DailyCheckSchedule(TimeOnly checkTime, TimeZoneInfo timeZone
     public const int MaxAttempts = 6;
     private const int MaxOffsetSeconds = 60 * 60;
 
+    /// <summary>Создаёт расписание с устойчивым суточным разбросом на основе секрета, источника и даты.</summary>
     public static DailyCheckSchedule WithJitter(TimeOnly checkTime, TimeZoneInfo timeZone, byte[] seed) =>
         new(checkTime, timeZone, (pairId, date) =>
         {
@@ -21,6 +22,7 @@ public sealed class DailyCheckSchedule(TimeOnly checkTime, TimeZoneInfo timeZone
             return TimeSpan.FromSeconds(offset);
         });
 
+    /// <summary>Выбирает ближайшую проверку: первую, повторную после сбоя или плановую на следующий день.</summary>
     public ScheduledCheck Next(string pairId, CheckCycle? latest, DateTimeOffset now)
     {
         var dueDate = LatestDueDate(pairId, now);
@@ -47,6 +49,7 @@ public sealed class DailyCheckSchedule(TimeOnly checkTime, TimeZoneInfo timeZone
 
     public ScheduledCheck CoalesceAtCompletion(string pairId, ScheduledCheck running, DateTimeOffset finishedAt)
     {
+        // Если проверка длилась через плановый слот, следующий запуск относится к уже наступившему циклу.
         var dueDate = LatestDueDate(pairId, finishedAt);
         return dueDate > running.Date ? new ScheduledCheck(dueDate, 1, running.DueAt) : running;
     }

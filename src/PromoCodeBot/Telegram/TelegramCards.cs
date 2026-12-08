@@ -20,6 +20,7 @@ internal static class TelegramCards
         ["Bangboo Algorithm Module"] = "🤖"
     };
 
+    /// <summary>Формирует HTML-карточки каталога и разбивает их по ограничению Telegram на длину сообщения.</summary>
     public static IReadOnlyList<string> Render(string heading, PromoCodePair pair, SubscriptionFormat format,
         IReadOnlyList<PromoCode> active, IReadOnlyList<PromoCode>? expired = null, string? note = null)
     {
@@ -96,6 +97,7 @@ internal static class TelegramCards
 
     public static DeliveryDraft Plan(PromoCodePair pair, DeliveryKind kind, IReadOnlyList<DeliveryItem> items)
     {
+        // План хранит обе версии каждого фрагмента, чтобы формат подписки можно было применить при отправке.
         var title = $"{pair.GameName} × {pair.SourceName} — {(kind == DeliveryKind.Welcome ? "действующие коды" : "новые коды")}";
         var limit = MessageLimit - title.Length - 2;
         if (limit < 2)
@@ -178,6 +180,7 @@ internal static class TelegramCards
     private static readonly Regex SavedAnchor = new(
         """<a href="([^"]*)">([^<]*)</a>""", RegexOptions.NonBacktracking);
 
+    /// <summary>Фильтрует ссылки в сохранённой разметке по разрешённому хосту источника или кода погашения.</summary>
     public static string FilterSavedLinks(PromoCodePair pair, string html) =>
         SavedAnchor.Replace(html, match =>
         {

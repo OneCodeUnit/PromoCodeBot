@@ -11,6 +11,7 @@ public sealed class SqliteDatabase
     private readonly string path;
     private readonly string connectionString;
 
+    /// <summary>Создаёт настройки подключения к зашифрованной базе SQLCipher.</summary>
     public SqliteDatabase(string databasePath, string databaseKey)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseKey);
@@ -23,6 +24,7 @@ public sealed class SqliteDatabase
         }.ToString();
     }
 
+    /// <summary>Проверяет SQLCipher, применяет миграции и регистрирует источники в одной транзакции.</summary>
     public void Initialize(TimeZoneInfo timeZone, params PromoCodePair[] pairs)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -95,6 +97,7 @@ public sealed class SqliteDatabase
 
     private static void RoundLegacyDeliveryTimes(SqliteTransaction transaction, TimeZoneInfo timeZone)
     {
+        // Старые почасовые задания приводятся к следующей границе часа в локальном часовом поясе.
         using var select = transaction.Command(
             "SELECT id, available_utc FROM delivery_queue WHERE state = 'pending' AND hourly = 1 AND retry_after_utc IS NULL;");
         using var reader = select.ExecuteReader();
