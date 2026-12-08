@@ -364,7 +364,7 @@ public sealed class Game8PageParserTests
 
     private static void AssertPetitPlanetCode(PromoCode code, string? dateAdded, params string[] rewards)
     {
-        Assert.Equal(dateAdded, code.Game8DateAdded);
+        Assert.Equal(dateAdded, code.SourceDateAdded);
         Assert.Equal(rewards, code.Rewards.Select(reward => reward.DisplayText));
     }
 

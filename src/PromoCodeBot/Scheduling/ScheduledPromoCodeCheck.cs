@@ -1,22 +1,28 @@
 using PromoCodeBot.Catalog;
-using PromoCodeBot.Scheduling;
 using PromoCodeBot.Storage;
 
-namespace PromoCodeBot.Game8;
+namespace PromoCodeBot.Scheduling;
 
-public sealed class ScheduledGame8Check(
-    Game8PageClient client,
-    Game8PageParser parser,
+internal sealed class ScheduledPromoCodeCheck(
+    IEnumerable<IPromoCodeSource> configuredSources,
     PromoCodeStore store,
     DailyCheckSchedule schedule,
     TimeProvider timeProvider,
-    ILogger<ScheduledGame8Check> logger)
+    ILogger<ScheduledPromoCodeCheck> logger)
 {
+    private readonly Dictionary<string, IPromoCodeSource> sources =
+        configuredSources.ToDictionary(source => source.SourceId, StringComparer.Ordinal);
+
     /// <summary>Выполняет проверку по расписанию, сохраняет результат и возвращает срок следующего запуска.</summary>
     /// <remarks>Сетевые и структурные ошибки записываются как сбой цикла; отмена приложения не считается ошибкой проверки.</remarks>
     public async Task<DateTimeOffset> RunIfDueAsync(PromoCodePair pair, CancellationToken stoppingToken)
     {
         stoppingToken.ThrowIfCancellationRequested();
+        if (!sources.TryGetValue(pair.SourceId, out var source))
+        {
+            throw new InvalidOperationException($"No promo code source '{pair.SourceId}' is registered for pair '{pair.Id}'.");
+        }
+
         var now = timeProvider.GetUtcNow();
         var check = schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), now);
         if (check.DueAt > now)
@@ -26,18 +32,15 @@ public sealed class ScheduledGame8Check(
 
         PromoCodeSnapshot? snapshot = null;
         string? failure = null;
-        var stage = "request";
         logger.LogInformation("Requesting promo codes for {PairId} from {SourceUrl}, cycle {CycleDate}, attempt {Attempt}.",
             pair.Id, pair.SourceUrl, check.Date, check.Attempt);
         try
         {
-            var html = await client.GetHtmlAsync(pair, stoppingToken);
-            stage = "parse";
-            snapshot = parser.Parse(html, pair);
+            snapshot = await source.ReadSnapshotAsync(pair, stoppingToken);
         }
         catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
         {
-            failure = "Game8 request timed out.";
+            failure = $"{pair.SourceName} request timed out.";
         }
         catch (Exception exception) when (exception is HttpRequestException or InvalidDataException)
         {
@@ -56,8 +59,8 @@ public sealed class ScheduledGame8Check(
         else
         {
             var retryAt = check.Attempt < DailyCheckSchedule.MaxAttempts ? finishedAt.AddHours(1) : (DateTimeOffset?)null;
-            logger.LogWarning("Promo code check for {PairId}, cycle {CycleDate}, attempt {Attempt} failed during {Stage}: {Reason}",
-                pair.Id, check.Date, check.Attempt, stage, failure);
+            logger.LogWarning("Promo code check for {PairId}, cycle {CycleDate}, attempt {Attempt} failed: {Reason}",
+                pair.Id, check.Date, check.Attempt, failure);
             store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!);
         }
 

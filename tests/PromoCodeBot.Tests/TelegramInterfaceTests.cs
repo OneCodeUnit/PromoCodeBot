@@ -52,10 +52,58 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
+    public async Task OneGameCanHaveTwoSourcesWithIndependentTelegramSubscriptions()
+    {
+        var other = Pair with
+        {
+            Id = "zzz-source2",
+            SourceId = "source2",
+            SourceName = "Second source",
+            SourceUrl = new Uri("https://source.example/zzz")
+        };
+        new SqliteDatabase(path, DatabaseKey).Initialize(Moscow, other);
+        var pairs = new[] { Pair, PetitPlanet, other };
+        var messages = new TelegramMessages(bot);
+        var handler = new TelegramUpdateHandler(bot, messages, store, pairs, Moscow);
+        Apply(Code("SAME"));
+        var sourceCode = Code("SAME") with { SourceDateAdded = "12-08", Rewards = [new("Polychrome", 10, null, null)] };
+        Assert.True(store.ApplySnapshot(other.Id, FirstDay, 1, new PromoCodeSnapshot([sourceCode], null)));
+
+        foreach (var (source, format) in new[] { (Pair, "Текст"), (other, "Ссылка") })
+        {
+            await Callback("subscribe", handler: handler);
+            var games = api.Last("editMessageText");
+            Assert.DoesNotContain($"game:subscribe:{other.Id}", Buttons(games));
+            await Callback(ButtonData(games, Pair.GameName), handler: handler);
+            var sources = api.Last("editMessageText");
+            Assert.Contains($"pair:subscribe:{Pair.Id}", Buttons(sources));
+            Assert.Contains($"pair:subscribe:{other.Id}", Buttons(sources));
+            Assert.DoesNotContain($"pair:subscribe:{PetitPlanet.Id}", Buttons(sources));
+            await Callback(ButtonData(sources, source.SourceName), handler: handler);
+            await Callback(ButtonData(api.Last("editMessageText"), format), handler: handler);
+            await Callback(ButtonData(api.Last("editMessageText"), "Подтвердить"), handler: handler);
+        }
+
+        using var delivery = new TelegramDeliveryWorker(store, new HourlyNotificationQueue(store, clock, Moscow),
+            messages, pairs, clock, NullLogger<TelegramDeliveryWorker>.Instance);
+        await DrainDeliveriesAsync(delivery, TestContext.Current.CancellationToken);
+
+        var welcomes = api.Calls.Where(call => call.Method == "sendMessage").Select(Text).ToArray();
+        Assert.Equal(2, welcomes.Length);
+        var game8 = Assert.Single(welcomes, card => card.Contains("Game8", StringComparison.Ordinal));
+        var second = Assert.Single(welcomes, card => card.Contains("Second source", StringComparison.Ordinal));
+        Assert.Contains("<code>SAME</code>", game8);
+        Assert.Contains("Polychrome ×120", WebUtility.HtmlDecode(game8));
+        Assert.Contains($"href=\"{other.GetRedemptionUrl("SAME")}\"", second);
+        Assert.Contains("Polychrome ×10", WebUtility.HtmlDecode(second));
+        Assert.Contains("\nДобавлен на Second source 8 декабря\n", second);
+    }
+
+    [Fact]
     public async Task BothGamesHaveIndependentTelegramSubscriptionsAndDelivery()
     {
         var token = TestContext.Current.CancellationToken;
-        var planetCode = Code("PLANET") with { Game8DateAdded = "12-08" };
+        var planetCode = Code("PLANET") with { SourceDateAdded = "12-08" };
         Apply(Code("ZZZCODE"));
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([planetCode], null)));
 
@@ -229,7 +277,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             Assert.Equal(15, reopenedCatalog.GetCatalog(PetitPlanet.Id).ActiveCodes.Count);
             Assert.Equal(lastSuccess, reopenedCatalog.GetCatalog(PetitPlanet.Id).LastSuccessfulAt);
             Assert.Equal(batchId, reopenedCatalog.GetLatestBatch(PetitPlanet.Id)?.Id);
-            Assert.Equal("12-09", Assert.Single(reopenedCatalog.GetLatestBatch(PetitPlanet.Id)!.ActiveCodes).Game8DateAdded);
+            Assert.Equal("12-09", Assert.Single(reopenedCatalog.GetLatestBatch(PetitPlanet.Id)!.ActiveCodes).SourceDateAdded);
             var reopenedWorker = restarted.Services.GetServices<IHostedService>().OfType<Worker>().Single();
             Assert.Equal(clock.Now.AddHours(1), await reopenedWorker.RunDueChecksAsync(token));
             Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl, Pair.SourceUrl, PetitPlanet.SourceUrl, Pair.SourceUrl, PetitPlanet.SourceUrl],
@@ -746,10 +794,10 @@ public sealed class TelegramInterfaceTests : IDisposable
     [Fact]
     public async Task DatedPetitPlanetCardsSplitAndSavedDeliveryResumesWithFilteredLinks()
     {
-        var first = Code("ALPHA") with { Game8DateAdded = "12-08", Note = new string('a', 2800) };
+        var first = Code("ALPHA") with { SourceDateAdded = "12-08", Note = new string('a', 2800) };
         var second = Code("BETA") with
         {
-            Game8DateAdded = "02-29",
+            SourceDateAdded = "02-29",
             Note = new string('b', 2800),
             Rewards = [new PromoCodeReward("Quartz", 3, new Uri("https://game8.co/item"), null)]
         };
@@ -988,7 +1036,8 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Fail("Pending Telegram deliveries did not drain.");
     }
 
-    private Task Callback(string data, long chat = Owner, long? sender = null, InlineKeyboardMarkup? markup = null) => updates.HandleAsync(
+    private Task Callback(string data, long chat = Owner, long? sender = null, InlineKeyboardMarkup? markup = null,
+        TelegramUpdateHandler? handler = null) => (handler ?? updates).HandleAsync(
         new Update
         {
             CallbackQuery = new CallbackQuery

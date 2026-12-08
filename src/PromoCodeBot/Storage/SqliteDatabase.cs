@@ -7,7 +7,6 @@ namespace PromoCodeBot.Storage;
 public sealed class SqliteDatabase
 {
     public const string DefaultPath = "/app/data/promocodebot.db";
-    private const string DateAddedColumn = "game8_date_added TEXT";
 
     private readonly string path;
     private readonly string connectionString;
@@ -61,14 +60,9 @@ public sealed class SqliteDatabase
             setVersion.ExecuteNonQuery();
         }
 
-        foreach (var source in pairs.Select(pair => pair.SourceId).Distinct(StringComparer.Ordinal))
-        {
-            using var create = transaction.Command(CreateCodesTable(source));
-            create.ExecuteNonQuery();
-        }
-
         foreach (var pair in pairs)
         {
+            ValidateSourceId(pair.SourceId);
             using var register = transaction.Command(
                 """
                 INSERT INTO pairs (id, source_id) VALUES ($pair, $source)
@@ -134,54 +128,16 @@ public sealed class SqliteDatabase
 
     internal SqliteConnection CreateConnection() => new(connectionString);
 
-    internal static string CodesTable(SqliteTransaction transaction, string pairId)
+    private static void ValidateSourceId(string sourceId)
     {
-        using var select = transaction.Command("SELECT source_id FROM pairs WHERE id = $pair;", ("$pair", pairId));
-        if (select.ExecuteScalar() is not string sourceId)
-        {
-            throw new ArgumentException($"Unknown pair '{pairId}'.", nameof(pairId));
-        }
-
-        return CodesTableName(sourceId);
-    }
-
-    private static string CodesTableName(string sourceId)
-    {
-        // SQLite parameters cannot bind table identifiers. Only validated site IDs can form a table name.
         if (sourceId.Length == 0 || sourceId.Any(character =>
             !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '_'))
         {
             throw new InvalidDataException($"Invalid source identifier '{sourceId}'.");
         }
-
-        return $"codes_{sourceId}";
     }
 
-    private static string CreateCodesTable(string sourceId, bool includeDateAdded = true) =>
-        $"""
-        CREATE TABLE IF NOT EXISTS {CodesTableName(sourceId)} (
-            pair_id TEXT NOT NULL,
-            source_id TEXT NOT NULL DEFAULT '{sourceId}' CHECK (source_id = '{sourceId}'),
-            code_key TEXT COLLATE NOCASE NOT NULL,
-            code TEXT NOT NULL,
-            region TEXT,
-            rewards TEXT NOT NULL CHECK (json_array_length(rewards) > 0),
-            sections INTEGER NOT NULL CHECK (sections IN (1, 2, 3)),
-            note TEXT,
-            declared_expired INTEGER NOT NULL CHECK (declared_expired IN (0, 1)),
-            expires_utc INTEGER,
-            expires_offset_minutes INTEGER,
-            appearance_batch_id INTEGER,
-            position INTEGER NOT NULL CHECK (position >= 0),
-            {(includeDateAdded ? DateAddedColumn + "," : "")}
-            CHECK ((expires_utc IS NULL) = (expires_offset_minutes IS NULL)),
-            PRIMARY KEY (pair_id, code_key),
-            FOREIGN KEY (pair_id, source_id) REFERENCES pairs (id, source_id),
-            FOREIGN KEY (pair_id, appearance_batch_id) REFERENCES batches (pair_id, id)
-        );
-        """;
-
-    private static void AddGame8DateAdded(SqliteTransaction transaction, TimeZoneInfo _)
+    private static List<string> ReadLegacyCodeTables(SqliteTransaction transaction)
     {
         // Версия 2 всегда создаёт codes_game8. Таблицы других источников появляются при их регистрации.
         using var select = transaction.Command("SELECT 'game8' UNION SELECT source_id FROM pairs;");
@@ -189,15 +145,65 @@ public sealed class SqliteDatabase
         var tables = new List<string>();
         while (reader.Read())
         {
-            tables.Add(CodesTableName(reader.GetString(0)));
+            // Имена таблиц формируются только из допустимых идентификаторов источников.
+            var sourceId = reader.GetString(0);
+            ValidateSourceId(sourceId);
+            tables.Add($"codes_{sourceId}");
         }
 
-        reader.Close();
-        foreach (var table in tables)
+        return tables;
+    }
+
+    private static void AddGame8DateAdded(SqliteTransaction transaction, TimeZoneInfo _)
+    {
+        foreach (var table in ReadLegacyCodeTables(transaction))
         {
-            using var alter = transaction.Command($"ALTER TABLE {table} ADD COLUMN {DateAddedColumn};");
+            using var alter = transaction.Command($"ALTER TABLE {table} ADD COLUMN game8_date_added TEXT;");
             alter.ExecuteNonQuery();
         }
+    }
+
+    private static void MigratePromoCodes(SqliteTransaction transaction, TimeZoneInfo _)
+    {
+        using var create = transaction.Command(
+            """
+            CREATE TABLE promo_codes (
+                pair_id TEXT NOT NULL REFERENCES pairs (id),
+                code_key TEXT COLLATE NOCASE NOT NULL,
+                code TEXT NOT NULL,
+                region TEXT,
+                rewards TEXT NOT NULL CHECK (json_array_length(rewards) > 0),
+                sections INTEGER NOT NULL CHECK (sections IN (1, 2, 3)),
+                note TEXT,
+                declared_expired INTEGER NOT NULL CHECK (declared_expired IN (0, 1)),
+                expires_utc INTEGER,
+                expires_offset_minutes INTEGER,
+                appearance_batch_id INTEGER,
+                position INTEGER NOT NULL CHECK (position >= 0),
+                source_date_added TEXT,
+                CHECK ((expires_utc IS NULL) = (expires_offset_minutes IS NULL)),
+                PRIMARY KEY (pair_id, code_key),
+                FOREIGN KEY (pair_id, appearance_batch_id) REFERENCES batches (pair_id, id)
+            );
+            """);
+        create.ExecuteNonQuery();
+
+        foreach (var table in ReadLegacyCodeTables(transaction))
+        {
+            using var migrate = transaction.Command(
+                $"""
+                INSERT INTO promo_codes (pair_id, code_key, code, region, rewards, sections, note, declared_expired,
+                                         expires_utc, expires_offset_minutes, appearance_batch_id, position, source_date_added)
+                SELECT pair_id, code_key, code, region, rewards, sections, note, declared_expired,
+                       expires_utc, expires_offset_minutes, appearance_batch_id, position, game8_date_added
+                FROM {table};
+                DROP TABLE {table};
+                """);
+            migrate.ExecuteNonQuery();
+        }
+
+        using var dropIndex = transaction.Command("DROP INDEX pair_source;");
+        dropIndex.ExecuteNonQuery();
     }
 
     private static Action<SqliteTransaction, TimeZoneInfo> SqlMigration(
@@ -296,7 +302,25 @@ public sealed class SqliteDatabase
 
         ALTER TABLE delivery_queue ADD COLUMN available_utc INTEGER NOT NULL DEFAULT 0;
         UPDATE delivery_queue SET available_utc = next_attempt_utc;
-        """ + CreateCodesTable("game8", includeDateAdded: false) + """
+        CREATE TABLE IF NOT EXISTS codes_game8 (
+            pair_id TEXT NOT NULL,
+            source_id TEXT NOT NULL DEFAULT 'game8' CHECK (source_id = 'game8'),
+            code_key TEXT COLLATE NOCASE NOT NULL,
+            code TEXT NOT NULL,
+            region TEXT,
+            rewards TEXT NOT NULL CHECK (json_array_length(rewards) > 0),
+            sections INTEGER NOT NULL CHECK (sections IN (1, 2, 3)),
+            note TEXT,
+            declared_expired INTEGER NOT NULL CHECK (declared_expired IN (0, 1)),
+            expires_utc INTEGER,
+            expires_offset_minutes INTEGER,
+            appearance_batch_id INTEGER,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            CHECK ((expires_utc IS NULL) = (expires_offset_minutes IS NULL)),
+            PRIMARY KEY (pair_id, code_key),
+            FOREIGN KEY (pair_id, source_id) REFERENCES pairs (id, source_id),
+            FOREIGN KEY (pair_id, appearance_batch_id) REFERENCES batches (pair_id, id)
+        );
 
         INSERT INTO codes_game8 (pair_id, code_key, code, region, rewards, sections, note, declared_expired,
                                  expires_utc, expires_offset_minutes, appearance_batch_id, position)
@@ -362,6 +386,7 @@ public sealed class SqliteDatabase
         SqlMigration("""
         ALTER TABLE schedule_settings ADD COLUMN telegram_retry_after_utc INTEGER NOT NULL DEFAULT 0;
         """),
-        AddGame8DateAdded
+        AddGame8DateAdded,
+        MigratePromoCodes
     ];
 }

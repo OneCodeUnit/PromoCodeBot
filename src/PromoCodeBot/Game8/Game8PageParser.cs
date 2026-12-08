@@ -182,7 +182,7 @@ public sealed class Game8PageParser
         return new PromoCode(code, code.ToUpperInvariant(), petitPlanet ? null : ReadRegion(codeCell, widget),
             rewards, section, Note: null, ExpiresAt: null, DeclaredExpired: false)
         {
-            Game8DateAdded = petitPlanet ? ReadDateAdded(codeCell, widget) : null
+            SourceDateAdded = petitPlanet ? ReadDateAdded(codeCell, widget) : null
         };
     }
 
@@ -284,7 +284,7 @@ public sealed class Game8PageParser
             throw new InvalidDataException($"Game8 lists contradictory expiry times for {first.Code}.");
         }
 
-        if (first.Game8DateAdded is not null && second.Game8DateAdded is not null && first.Game8DateAdded != second.Game8DateAdded)
+        if (first.SourceDateAdded is not null && second.SourceDateAdded is not null && first.SourceDateAdded != second.SourceDateAdded)
         {
             throw new InvalidDataException($"Game8 lists contradictory added dates for {first.Code}.");
         }
@@ -296,7 +296,7 @@ public sealed class Game8PageParser
             Sections = first.Sections | second.Sections,
             Note = first.Note ?? second.Note,
             ExpiresAt = first.ExpiresAt ?? second.ExpiresAt,
-            Game8DateAdded = first.Game8DateAdded ?? second.Game8DateAdded,
+            SourceDateAdded = first.SourceDateAdded ?? second.SourceDateAdded,
             DeclaredExpired = first.DeclaredExpired || second.DeclaredExpired
         };
     }

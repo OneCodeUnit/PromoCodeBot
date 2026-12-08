@@ -97,7 +97,7 @@ public sealed partial class PromoCodeStore
                 "UPDATE delivery_queue SET state = 'delivered' WHERE id IN (SELECT value FROM json_each($ids));",
                 ("$ids", JsonSerializer.Serialize(jobs)));
             finish.ExecuteNonQuery();
-            PruneBatches(transaction, first.Subscription.PairId, SqliteDatabase.CodesTable(transaction, first.Subscription.PairId));
+            PruneBatches(transaction, first.Subscription.PairId);
         }
         else
         {
@@ -283,7 +283,7 @@ public sealed partial class PromoCodeStore
 
     private static Dictionary<DeliveryCode, PromoCode> ReadActiveDeliverableCodes(
         SqliteTransaction transaction, string pairId, DateTimeOffset now) =>
-        ReadCurrentCodes(transaction, pairId, SqliteDatabase.CodesTable(transaction, pairId))
+        ReadCurrentCodes(transaction, pairId)
             .Where(entry => entry.AppearanceId is not null && entry.Code.IsActiveAt(now))
             .ToDictionary(entry => new DeliveryCode(entry.Code.Key, entry.AppearanceId!.Value), entry => entry.Code);
 
@@ -297,7 +297,7 @@ public sealed partial class PromoCodeStore
             DELETE FROM delivery_plans WHERE id = $id AND next_part = $part;
             """, ("$state", state), ("$id", part.PlanId), ("$part", part.Index));
         command.ExecuteNonQuery();
-        PruneBatches(transaction, part.Subscription.PairId, SqliteDatabase.CodesTable(transaction, part.Subscription.PairId));
+        PruneBatches(transaction, part.Subscription.PairId);
     }
 
     private static bool IsDeliveryBlocked(SqliteTransaction transaction, long chatId)

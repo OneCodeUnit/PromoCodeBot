@@ -47,7 +47,7 @@ public sealed partial class PromoCodeStore
 
         var now = timeProvider.GetUtcNow();
         var (lastSuccess, _) = ReadCatalogMetadata(transaction, pairId);
-        var codes = ReadCurrentCodes(transaction, pairId, SqliteDatabase.CodesTable(transaction, pairId))
+        var codes = ReadCurrentCodes(transaction, pairId)
             .Where(entry => entry.Code.IsActiveAt(now))
             .Select(entry => new DeliveryCode(entry.Code.Key, entry.AppearanceId ??
                 throw new InvalidDataException($"No appearance batch for active code {entry.Code.Key}."))).ToArray();
@@ -99,7 +99,7 @@ public sealed partial class PromoCodeStore
         var removed = command.ExecuteNonQuery() == 1;
         if (removed)
         {
-            PruneBatches(transaction, pairId, SqliteDatabase.CodesTable(transaction, pairId));
+            PruneBatches(transaction, pairId);
         }
 
         transaction.Commit();
@@ -122,7 +122,7 @@ public sealed partial class PromoCodeStore
 
         foreach (var subscription in subscriptions)
         {
-            PruneBatches(transaction, subscription.PairId, SqliteDatabase.CodesTable(transaction, subscription.PairId));
+            PruneBatches(transaction, subscription.PairId);
         }
 
         transaction.Commit();

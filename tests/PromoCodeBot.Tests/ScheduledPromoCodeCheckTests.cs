@@ -9,7 +9,7 @@ using PromoCodeBot.Storage;
 
 namespace PromoCodeBot.Tests;
 
-public sealed class ScheduledGame8CheckTests : IDisposable
+public sealed class ScheduledPromoCodeCheckTests : IDisposable
 {
     private const string DatabaseKey = "promocodebot-schedule-test-key";
     private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
@@ -20,7 +20,48 @@ public sealed class ScheduledGame8CheckTests : IDisposable
     private readonly TestClock clock = new(Utc(7, 5));
     private readonly PromoCodeStore store;
 
-    public ScheduledGame8CheckTests() => store = OpenStore();
+    public ScheduledPromoCodeCheckTests() => store = OpenStore();
+
+    [Fact]
+    public async Task WorkerRoutesEachPairToItsSourceAndRetriesOnlyTheFailedSource()
+    {
+        var otherPair = Pair with
+        {
+            Id = "zzz-source2",
+            SourceId = "source2",
+            SourceName = "Second source",
+            SourceUrl = new Uri("https://source.example/zzz")
+        };
+        var storage = OpenStore(Pair, otherPair);
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token);
+        var game8 = new RoutingHandler(url => url == Pair.SourceUrl
+            ? Reply(HttpStatusCode.OK, html)
+            : throw new InvalidOperationException($"Unexpected Game8 request to {url}."));
+        using var client = new HttpClient(game8);
+        var otherSource = new StubSource(otherPair.SourceId);
+        var check = new ScheduledPromoCodeCheck([new Game8Source(new Game8PageClient(client), new Game8PageParser()), otherSource],
+            storage, Schedule, clock, NullLogger<ScheduledPromoCodeCheck>.Instance);
+        using var worker = new Worker(check, [Pair, otherPair], clock);
+
+        var retryAt = await worker.RunDueChecksAsync(token);
+        Assert.Equal(clock.Now.AddHours(1), retryAt);
+        Assert.Equal(Pair.SourceUrl, Assert.Single(game8.Requests));
+        Assert.Equal(otherPair, Assert.Single(otherSource.Requests));
+        Assert.Equal(CheckResult.Succeeded, storage.GetLatestCheck(Pair.Id)?.Result);
+        Assert.Equal(CheckResult.Retry, storage.GetLatestCheck(otherPair.Id)?.Result);
+
+        clock.Now = retryAt;
+        Assert.Equal(Utc(8, 6), await worker.RunDueChecksAsync(token));
+        Assert.Single(game8.Requests);
+        Assert.Equal([otherPair, otherPair], otherSource.Requests);
+        Assert.Equal(2, storage.GetLatestCheck(otherPair.Id)?.Attempt);
+        var code = Assert.Single(storage.GetCatalog(otherPair.Id).ActiveCodes);
+        Assert.Equal("3BRINGER1202", code.Key);
+        Assert.Equal(3, Assert.Single(code.Rewards).Quantity);
+        Assert.Equal(120, Assert.Single(Assert.Single(storage.GetCatalog(Pair.Id).ActiveCodes,
+            item => item.Key == code.Key).Rewards).Quantity);
+    }
 
     [Theory]
     [InlineData(true)]
@@ -373,9 +414,9 @@ public sealed class ScheduledGame8CheckTests : IDisposable
     private DailyCheckSchedule ReadPersistedSchedule() =>
         DailyCheckSchedule.WithJitter(new TimeOnly(9, 0), Moscow, new SqliteDatabase(path, DatabaseKey).ReadScheduleSeed());
 
-    private ScheduledGame8Check CreateCheck(HttpClient client, PromoCodeStore storage, DailyCheckSchedule? schedule = null) =>
-        new(new Game8PageClient(client), new Game8PageParser(), storage, schedule ?? Schedule, clock,
-            NullLogger<ScheduledGame8Check>.Instance);
+    private ScheduledPromoCodeCheck CreateCheck(HttpClient client, PromoCodeStore storage, DailyCheckSchedule? schedule = null) =>
+        new([new Game8Source(new Game8PageClient(client), new Game8PageParser())], storage, schedule ?? Schedule, clock,
+            NullLogger<ScheduledPromoCodeCheck>.Instance);
 
     private static Task<string> ReadFixture(CancellationToken token, string name = "zzz-codes.html") =>
         File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", name), token);
@@ -425,6 +466,26 @@ public sealed class ScheduledGame8CheckTests : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(request.RequestUri!);
             return Task.FromResult(route(request.RequestUri!));
+        }
+    }
+
+    private sealed class StubSource(string sourceId) : IPromoCodeSource
+    {
+        public string SourceId => sourceId;
+        public List<PromoCodePair> Requests { get; } = [];
+
+        public Task<PromoCodeSnapshot> ReadSnapshotAsync(PromoCodePair pair, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Requests.Add(pair);
+            if (Requests.Count == 1)
+            {
+                throw new HttpRequestException("Temporary error from the second source.");
+            }
+
+            var code = new PromoCode("3BRINGER1202", "3BRINGER1202", null, [new("Polychrome", 3, null, null)],
+                PromoCodeSection.Active, null, null, false);
+            return Task.FromResult(new PromoCodeSnapshot([code], null));
         }
     }
 }

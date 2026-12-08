@@ -55,7 +55,8 @@ internal static class BotHost
             client.DefaultRequestHeaders.UserAgent.ParseAdd("PromoCodeBot/1.0");
         });
         builder.Services.AddSingleton<Game8PageParser>();
-        builder.Services.AddSingleton<ScheduledGame8Check>();
+        builder.Services.AddSingleton<IPromoCodeSource, Game8Source>();
+        builder.Services.AddSingleton<ScheduledPromoCodeCheck>();
         builder.Services.AddHostedService<Worker>();
 
         if ((config["Telegram:Token"] ?? config["TELEGRAM_BOT_TOKEN"]) is { } token && !string.IsNullOrWhiteSpace(token))

@@ -1,9 +1,9 @@
 using PromoCodeBot.Catalog;
-using PromoCodeBot.Game8;
+using PromoCodeBot.Scheduling;
 
 namespace PromoCodeBot;
 
-internal sealed class Worker(ScheduledGame8Check check, IEnumerable<PromoCodePair> configuredPairs, TimeProvider timeProvider)
+internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoCodePair> configuredPairs, TimeProvider timeProvider)
     : BackgroundService
 {
     private readonly PromoCodePair[] pairs = configuredPairs.ToArray();

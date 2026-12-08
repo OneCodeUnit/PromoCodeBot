@@ -17,8 +17,8 @@ public sealed record PromoCode(
     DateTimeOffset? ExpiresAt,
     bool DeclaredExpired)
 {
-    /// <summary>Дата добавления по данным Game8 в формате MM-dd, без года.</summary>
-    public string? Game8DateAdded { get; init; }
+    /// <summary>Дата добавления по данным источника в формате MM-dd, без года.</summary>
+    public string? SourceDateAdded { get; init; }
 
     /// <summary>Проверяет, можно ли показывать код в указанный момент с учётом срока и статуса источника.</summary>
     public bool IsActiveAt(DateTimeOffset now) =>

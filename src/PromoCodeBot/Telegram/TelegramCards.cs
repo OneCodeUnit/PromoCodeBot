@@ -161,10 +161,10 @@ internal static class TelegramCards
             ? new Part(code.Code, Link: pair.GetRedemptionUrl(code.Code))
             : new Part(code.Code, "code");
         var result = new List<Part[]> { code.Region is { Length: > 0 } region ? [codePart, new($" {region}")] : [codePart] };
-        if (code.Game8DateAdded is { } dateAdded &&
+        if (code.SourceDateAdded is { } dateAdded &&
             DateOnly.TryParseExact($"2000-{dateAdded}", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
         {
-            result.Add([new($"Добавлен на Game8 {date.ToString("d MMMM", Russian)}")]);
+            result.Add([new($"Добавлен на {pair.SourceName} {date.ToString("d MMMM", Russian)}")]);
         }
 
         result.AddRange(code.Rewards.Select(reward => new Part[]
