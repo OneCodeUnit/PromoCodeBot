@@ -17,6 +17,7 @@ using Serilog;
 using Serilog.Core;
 using Serilog.Events;
 using Telegram.Bot;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Telegram.Bot.Types.ReplyMarkups;
@@ -708,20 +709,38 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal(Pair.GetRedemptionUrl(code.Code).AbsoluteUri, Assert.Single(message.Elements("a")).Attribute("href")?.Value);
     }
 
-    [Fact]
-    public async Task RepeatedCatalogButtonDoesNotSendTheRemainingCardsAgain()
+    [Theory]
+    [InlineData("codes")]
+    [InlineData("new")]
+    public async Task CatalogPagesKeepNavigationAndCanBeRetriedAfterAFailedEdit(string action)
     {
-        Apply(Code("ALPHA") with { Note = new string('x', 5000) });
+        Apply(Code("ALPHA") with { Note = new string('a', 2800) },
+            Code("BETA") with { Note = new string('b', 2800) },
+            Code("GAMMA") with { Note = new string('c', 2800) });
         api.RejectRepeatedEdits = true;
 
-        await Callback($"pair:codes:{Pair.Id}");
-        var sent = api.Count("sendMessage");
-        await Callback($"pair:codes:{Pair.Id}");
+        await Callback($"pair:{action}:{Pair.Id}");
+        var first = api.Last("editMessageText");
+        var next = ButtonData(first, "2/3 →");
+        Assert.Contains("ALPHA", Text(first));
+        Assert.Equal($"game:{action}:{Pair.Id}", ButtonData(first, "Назад"));
 
-        Assert.Equal(2, api.Count("answerCallbackQuery"));
-        Assert.True(sent > 0);
-        Assert.Equal(sent, api.Count("sendMessage"));
-        Assert.Equal($"game:codes:{Pair.Id}", ButtonData(api.Last("sendMessage"), "Назад"));
+        await Callback($"pair:{action}:{Pair.Id}");
+        api.RejectNextEdit = true;
+        var error = await Assert.ThrowsAsync<ApiRequestException>(() => Callback(next));
+        Assert.Equal(429, error.ErrorCode);
+        await Callback(next);
+        var middle = api.Last("editMessageText");
+        Assert.Contains("BETA", Text(middle));
+        Assert.Equal($"game:{action}:{Pair.Id}", ButtonData(middle, "Назад"));
+
+        await Callback(ButtonData(middle, "3/3 →"));
+        var last = api.Last("editMessageText");
+        Assert.Contains("GAMMA", Text(last));
+        Assert.Equal($"game:{action}:{Pair.Id}", ButtonData(last, "Назад"));
+        await Callback(ButtonData(last, "← 2/3"));
+        Assert.Equal(Text(middle), Text(api.Last("editMessageText")));
+        Assert.Equal(0, api.Count("sendMessage"));
     }
 
     [Fact]
@@ -1286,6 +1305,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     {
         public ConcurrentQueue<ApiCall> Calls { get; } = new();
         public bool RejectRepeatedEdits { get; set; }
+        public bool RejectNextEdit { get; set; }
         public Func<ApiCall, HttpResponseMessage?>? OverrideSend { get; set; }
         public Func<ApiCall, CancellationToken, Task>? OverrideSendAsync { get; set; }
         public bool FailFirstGetMe { get; set; }
@@ -1328,6 +1348,14 @@ public sealed class TelegramInterfaceTests : IDisposable
                     return overridden;
                 }
             }
+            if (method == "editMessageText" && RejectNextEdit)
+            {
+                RejectNextEdit = false;
+                return Reply(HttpStatusCode.TooManyRequests, """
+                    {"ok":false,"error_code":429,"description":"Too Many Requests"}
+                    """);
+            }
+
             if (method == "editMessageText" && RejectRepeatedEdits)
             {
                 if (body == lastEdit)

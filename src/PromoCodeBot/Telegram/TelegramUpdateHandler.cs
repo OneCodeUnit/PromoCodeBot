@@ -37,7 +37,7 @@ internal sealed class TelegramUpdateHandler(
             var action = fields[0] switch
             {
                 "start" or "menu" or "subscribe" or "subscribe-list" or "subscriptions" or "unsubscribe" or
-                "codes" or "new" or "notifications" or "hour" or "game" or "pair" or "signup" or "signup-list" or
+                "codes" or "new" or "notifications" or "hour" or "game" or "pair" or "card" or "signup" or "signup-list" or
                 "confirm" or "format" or "set" or "delete" or "delete-list" or "confirm-delete" or
                 "delete-data" or ConfirmDataDeletion => fields[0],
                 _ => "unknown"
@@ -80,6 +80,10 @@ internal sealed class TelegramUpdateHandler(
             ShowSignupFormatAsync(target, pair, fields[1]),
         ["pair", "codes" or "new", var id] when pairs.TryGetValue(id, out var pair) =>
             ShowCodesAsync(target, fields[1], pair, $"game:{fields[1]}:{pair.Id}"),
+        ["card", "codes" or "new", var id, var page, ..]
+            when (fields.Length == 4 || fields is [_, _, _, _, "menu"]) && pairs.TryGetValue(id, out var pair) &&
+                int.TryParse(page, NumberStyles.None, CultureInfo.InvariantCulture, out var index) =>
+            ShowCodesAsync(target, fields[1], pair, fields.Length == 5 ? "menu" : $"game:{fields[1]}:{pair.Id}", index),
         ["signup" or "signup-list", var id, "text" or "link"] when pairs.TryGetValue(id, out var pair) =>
             ShowConfirmationAsync(target, pair, ParseFormat(fields[2]), fields[0] == "signup-list" ? "subscribe-list" : "subscribe"),
         ["confirm", var id, "text" or "link"] when pairs.TryGetValue(id, out var pair) =>
@@ -245,7 +249,7 @@ internal sealed class TelegramUpdateHandler(
             ? ShowCodesAsync(target, action, pair, "menu") : ShowGamesAsync(target, action);
     }
 
-    private Task ShowCodesAsync(ChatTarget target, string action, PromoCodePair pair, string back)
+    private Task ShowCodesAsync(ChatTarget target, string action, PromoCodePair pair, string back, int page = 0)
     {
         var format = store.GetSubscriptions(target.Id).FirstOrDefault(subscription => subscription.PairId == pair.Id)?.Format
             ?? SubscriptionFormat.Text;
@@ -259,8 +263,8 @@ internal sealed class TelegramUpdateHandler(
             }
 
             var heading = $"{name} — все коды\nПоследняя успешная проверка {LocalDate(checkedAt)}";
-            return messages.ShowCatalogCardsAsync(target, pair.Id, action, TelegramCards.Render(heading, pair, format,
-                catalog.ActiveCodes, catalog.ExpiredLivestreamCodes, catalog.AlternativeCodesNote), WithBack(back));
+            return ShowCatalogPageAsync(target, pair, action, back, page, TelegramCards.Render(heading, pair, format,
+                catalog.ActiveCodes, catalog.ExpiredLivestreamCodes, catalog.AlternativeCodesNote));
         }
 
         var (lastSuccessfulAt, batch) = store.GetNewCodes(pair.Id);
@@ -281,8 +285,30 @@ internal sealed class TelegramUpdateHandler(
         return batch.ActiveCodes.Count == 0
             ? messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nПодборка от {TelegramCards.Escape(detected)} утратила актуальность.\n" +
                 $"Последняя успешная проверка {TelegramCards.Escape(checkDate)}", WithBack(back))
-            : messages.ShowCatalogCardsAsync(target, pair.Id, action, TelegramCards.Render(
-                $"{name} — подборка от {detected}\nПоследняя успешная проверка {checkDate}", pair, format, batch.ActiveCodes), WithBack(back));
+            : ShowCatalogPageAsync(target, pair, action, back, page, TelegramCards.Render(
+                $"{name} — подборка от {detected}\nПоследняя успешная проверка {checkDate}", pair, format, batch.ActiveCodes));
+    }
+
+    private Task ShowCatalogPageAsync(
+        ChatTarget target, PromoCodePair pair, string action, string back, int requestedPage, IReadOnlyList<string> cards)
+    {
+        var page = Math.Min(requestedPage, cards.Count - 1);
+        var navigation = new List<InlineKeyboardButton>(2);
+        if (page > 0)
+        {
+            navigation.Add(PageButton($"← {page}/{cards.Count}", page - 1));
+        }
+
+        if (page + 1 < cards.Count)
+        {
+            navigation.Add(PageButton($"{page + 2}/{cards.Count} →", page + 1));
+        }
+
+        var keyboard = navigation.Count == 0 ? WithBack(back) : WithBack(back, navigation.ToArray());
+        return messages.ShowCatalogCardAsync(target, pair.Id, action, cards[page], page, cards.Count, keyboard);
+
+        InlineKeyboardButton PageButton(string label, int index) => Button(label,
+            FormattableString.Invariant($"card:{action}:{pair.Id}:{index}{(back == "menu" ? ":menu" : "")}"));
     }
 
     private Task ShowWaitingAsync(ChatTarget target, PromoCodePair pair, string back) =>

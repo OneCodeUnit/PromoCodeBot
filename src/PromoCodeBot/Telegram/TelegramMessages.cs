@@ -36,31 +36,26 @@ internal sealed class TelegramMessages(ITelegramBotClient bot, ILogger<TelegramM
         }
     }
 
-    /// <summary>Отправляет карточки каталога как отдельные сообщения, сохраняя клавиатуру у последней карточки.</summary>
-    public async Task ShowCatalogCardsAsync(
-        ChatTarget target, string pairId, string command, IReadOnlyList<string> cards, InlineKeyboardMarkup keyboard)
+    /// <summary>Показывает одну страницу каталога вместе с навигацией.</summary>
+    public async Task ShowCatalogCardAsync(
+        ChatTarget target, string pairId, string command, string card, int page, int count, InlineKeyboardMarkup keyboard)
     {
-        var firstUnsent = 0;
-        if (target.MessageId is not null)
+        if (!await MenuAsync(target, card, keyboard))
         {
-            if (!await MenuAsync(target, cards[0], cards.Count == 1 ? keyboard : null))
-            {
-                return;
-            }
-
-            logger?.LogInformation(
-                "Telegram updated promo code card {Part}/{PartCount} for {PairId} (/{Command}) in chat {ChatId}.",
-                1, cards.Count, pairId, command, target.Id);
-            firstUnsent = 1;
+            return;
         }
 
-        for (var index = firstUnsent; index < cards.Count; index++)
+        if (target.MessageId is null)
         {
-            var markup = index == cards.Count - 1 ? keyboard : null;
-            await MenuAsync(target with { MessageId = null }, cards[index], markup);
             logger?.LogInformation(
                 "Telegram sent promo code card {Part}/{PartCount} for {PairId} (/{Command}) to chat {ChatId}.",
-                index + 1, cards.Count, pairId, command, target.Id);
+                page + 1, count, pairId, command, target.Id);
+        }
+        else
+        {
+            logger?.LogInformation(
+                "Telegram updated promo code card {Part}/{PartCount} for {PairId} (/{Command}) in chat {ChatId}.",
+                page + 1, count, pairId, command, target.Id);
         }
     }
 
