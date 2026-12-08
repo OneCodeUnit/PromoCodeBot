@@ -16,13 +16,13 @@ var timeZone = TimeZoneInfo.FindSystemTimeZoneById(config["Schedule:TimeZone"] ?
 var databaseKeyFile = config["Storage:DatabaseKeyFile"];
 if (string.IsNullOrWhiteSpace(databaseKeyFile))
 {
-    throw new InvalidOperationException("Set Storage__DatabaseKeyFile to the file containing the SQLCipher key.");
+    throw new InvalidOperationException("Set Storage__DatabaseKeyFile to the file containing the database encryption key.");
 }
 
 var databaseKey = File.ReadAllText(databaseKeyFile).TrimEnd('\r', '\n');
 if (string.IsNullOrWhiteSpace(databaseKey))
 {
-    throw new InvalidOperationException("The file configured by Storage__DatabaseKeyFile must contain a SQLCipher key.");
+    throw new InvalidOperationException("The file configured by Storage__DatabaseKeyFile must contain a database encryption key.");
 }
 
 if (config["Logging:FilePath"] is { } logPath && !string.IsNullOrWhiteSpace(logPath))

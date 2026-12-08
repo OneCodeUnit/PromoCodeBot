@@ -11,7 +11,7 @@ public sealed class SqliteDatabase
     private readonly string path;
     private readonly string connectionString;
 
-    /// <summary>Создаёт настройки подключения к зашифрованной базе SQLCipher.</summary>
+    /// <summary>Создаёт настройки подключения к зашифрованной базе SQLite3 Multiple Ciphers.</summary>
     public SqliteDatabase(string databasePath, string databaseKey)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databaseKey);
@@ -24,17 +24,17 @@ public sealed class SqliteDatabase
         }.ToString();
     }
 
-    /// <summary>Проверяет SQLCipher, применяет миграции и регистрирует источники в одной транзакции.</summary>
+    /// <summary>Проверяет шифр, затем применяет миграции и регистрирует источники в одной транзакции.</summary>
     public void Initialize(TimeZoneInfo timeZone, params PromoCodePair[] pairs)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var connection = Open();
         using (var cipher = connection.CreateCommand())
         {
-            cipher.CommandText = "PRAGMA cipher_version;";
-            if (cipher.ExecuteScalar() is not string { Length: > 0 })
+            cipher.CommandText = "SELECT sqlite3mc_config('default:cipher');";
+            if (cipher.ExecuteScalar() is not "chacha20")
             {
-                throw new InvalidOperationException("SQLCipher is required to initialize the PromoCodeBot database.");
+                throw new InvalidOperationException("The PromoCodeBot database requires SQLite3 Multiple Ciphers with ChaCha20-Poly1305.");
             }
         }
 
