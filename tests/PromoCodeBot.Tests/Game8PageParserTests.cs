@@ -67,6 +67,24 @@ public sealed class Game8PageParserTests
     }
 
     [Theory]
+    [InlineData("<h3>Special Program Gift Codes</h3>", true)]
+    [InlineData("<h2>Version 1.2 Livestream Codes</h2>", false)]
+    [InlineData("", true)]
+    public void PetitPlanetRejectsUnrecognizedCodeTableBeforeInstructions(string heading, bool hasClipboard)
+    {
+        var row = hasClipboard ? PetitPlanetRow("STREAM") : "<tr><td>STREAM</td><td>Box ×2</td></tr>";
+        var table = $"<table>{TableHeader}{row}</table>";
+        var html = PetitPlanetPage(PetitPlanetRow("ALPHA"), $"<h2>All 1.2 Codes</h2>{heading}{table}",
+            $"<h2>Expired Codes</h2>{table}");
+
+        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(html, PetitPlanet));
+        Assert.Contains("without a livestream heading", error.Message);
+
+        var withoutLivestream = PetitPlanetPage(PetitPlanetRow("ALPHA"), archive: $"<h2>Expired Codes</h2>{table}");
+        Assert.Equal("ALPHA", Assert.Single(parser.Parse(withoutLivestream, PetitPlanet).Codes).Key);
+    }
+
+    [Theory]
     [InlineData("<b>Date Added</b>: 2/30")]
     [InlineData("<b>Date Added</b>: 12/8 or 12/9")]
     [InlineData("<b>Date Added</b>: 12/8 <b>Date Added</b>: 12/8")]

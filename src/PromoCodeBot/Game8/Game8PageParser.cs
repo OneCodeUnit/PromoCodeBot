@@ -58,7 +58,7 @@ public sealed class Game8PageParser
         var active = activeChapter[(activeStart + 1)..activeEnd];
 
         var (activeCodes, activeNotes) = ReadSection(active, PromoCodeSection.Active, pair.SourceUrl, petitPlanet);
-        var livestreamCodes = ReadLivestream(blocks, codeChapters, pair.SourceUrl, petitPlanet);
+        var livestreamCodes = ReadLivestream(blocks, codeChapters, active, pair.SourceUrl, petitPlanet);
         var alternativeNote = activeNotes.FirstOrDefault(note => ReadText(note).Contains("alternative codes", StringComparison.OrdinalIgnoreCase));
 
         // Код может встречаться в обеих секциях: объединяем записи по ключу, не теряя награды и метаданные.
@@ -71,11 +71,19 @@ public sealed class Game8PageParser
         return new PromoCodeSnapshot(codes.Values.ToArray(), alternativeNote is null ? null : ReadText(alternativeNote));
     }
 
-    private static IEnumerable<PromoCode> ReadLivestream(IElement[] blocks, IElement[] codeChapters, Uri articleUrl, bool petitPlanet)
+    private static IEnumerable<PromoCode> ReadLivestream(
+        IElement[] blocks, IElement[] codeChapters, IElement[] activeSection, Uri articleUrl, bool petitPlanet)
     {
         var start = FindHeading(codeChapters, "h3", LivestreamHeading, "livestream codes", required: !petitPlanet);
         if (start < 0)
         {
+            // У Petit Planet секция может отсутствовать. Таблица кодов за пределами
+            // распознанной секции означает, что страница пришла в другом формате.
+            if (codeChapters.Except(activeSection).Any(block => block.LocalName == "table" && IsCodeTable(block)))
+            {
+                throw new InvalidDataException("Game8 has a codes table outside the recognized active section without a livestream heading.");
+            }
+
             return [];
         }
 
@@ -87,6 +95,14 @@ public sealed class Game8PageParser
         var end = FindBoundary(blocks, start, petitPlanet ? ["h1", "h2", "h3", "h4"] : ["h1", "h2", "h3"]);
         var (codes, notes) = ReadSection(blocks[(start + 1)..end], PromoCodeSection.Livestream, articleUrl, petitPlanet);
         return codes.Select(code => Game8LivestreamNotes.Apply(code, notes));
+    }
+
+    private static bool IsCodeTable(IElement table)
+    {
+        var headers = table.QuerySelector("tr")?.Children.Select(ReadText).ToArray() ?? [];
+        return table.QuerySelector("input.a-clipboard__textInput") is not null ||
+            (headers.Contains("Rewards", StringComparer.OrdinalIgnoreCase) && headers.Any(text =>
+                Regex.IsMatch(text, ZzzCodeHeader, HeadingOptions) || Regex.IsMatch(text, PetitPlanetCodeHeader, HeadingOptions)));
     }
 
     private static int FindHeading(IElement[] blocks, string tag, string pattern, string description, bool required = true)
