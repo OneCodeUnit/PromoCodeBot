@@ -13,6 +13,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
 {
     private const string DatabaseKey = "promocodebot-schedule-test-key";
     private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
+    private static readonly PromoCodePair PetitPlanet = PromoCodePair.PetitPlanetGame8;
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private static readonly DailyCheckSchedule Schedule = new(new TimeOnly(9, 0), Moscow, (_, _) => TimeSpan.Zero);
     private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-schedule-{Guid.NewGuid():N}", "bot.db");
@@ -20,6 +21,79 @@ public sealed class ScheduledGame8CheckTests : IDisposable
     private readonly PromoCodeStore store;
 
     public ScheduledGame8CheckTests() => store = OpenStore();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BothGamesRunInitiallyAndOnlyTheFailedGameRetriesAfterRestart(bool petitPlanetFails)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var zzzHtml = await ReadFixture(token);
+        var planetHtml = await ReadFixture(token, "petit-planet-codes.html");
+        var storage = OpenStore(Pair, PetitPlanet);
+        var failing = petitPlanetFails ? PetitPlanet : Pair;
+        var succeeding = petitPlanetFails ? Pair : PetitPlanet;
+        var fail = true;
+        var handler = new RoutingHandler(url => fail && url == failing.SourceUrl
+            ? Reply(HttpStatusCode.OK, "<html>Damaged article</html>")
+            : Reply(HttpStatusCode.OK, url == PetitPlanet.SourceUrl ? planetHtml : zzzHtml));
+        using var client = new HttpClient(handler);
+        var schedule = ReadPersistedSchedule();
+        using var worker = new Worker(CreateCheck(client, storage, schedule), [Pair, PetitPlanet], clock);
+
+        var retryAt = clock.Now.AddHours(1);
+        Assert.Equal(retryAt, await worker.RunDueChecksAsync(token));
+        Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl], handler.Requests);
+        Assert.Equal(CheckResult.Succeeded, storage.GetLatestCheck(succeeding.Id)?.Result);
+        Assert.Equal(CheckResult.Retry, storage.GetLatestCheck(failing.Id)?.Result);
+        Assert.NotEmpty(storage.GetCatalog(succeeding.Id).ActiveCodes);
+        Assert.Empty(storage.GetCatalog(failing.Id).ActiveCodes);
+
+        fail = false;
+        var reopenedStore = OpenStore(Pair, PetitPlanet);
+        var reopenedSchedule = ReadPersistedSchedule();
+        using var restarted = new Worker(CreateCheck(client, reopenedStore, reopenedSchedule), [Pair, PetitPlanet], clock);
+        clock.Now = retryAt.AddTicks(-1);
+        Assert.Equal(retryAt, await restarted.RunDueChecksAsync(token));
+        Assert.Equal(2, handler.Requests.Count);
+
+        clock.Now = retryAt;
+        var wakeAt = await restarted.RunDueChecksAsync(token);
+        Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl, failing.SourceUrl], handler.Requests);
+        Assert.Equal(2, reopenedStore.GetLatestCheck(failing.Id)?.Attempt);
+        Assert.Equal(CheckResult.Succeeded, reopenedStore.GetLatestCheck(failing.Id)?.Result);
+        Assert.Equal(1, reopenedStore.GetLatestCheck(succeeding.Id)?.Attempt);
+        Assert.NotEmpty(reopenedStore.GetCatalog(failing.Id).ActiveCodes);
+        var deadlines = new[] { Pair, PetitPlanet }.Select(pair =>
+            schedule.Next(pair.Id, reopenedStore.GetLatestCheck(pair.Id), clock.Now).DueAt).ToArray();
+        Assert.All(deadlines, deadline => Assert.InRange(deadline, Utc(8, 5), Utc(8, 7)));
+        Assert.Equal(deadlines.Min(), wakeAt);
+    }
+
+    [Fact]
+    public async Task AddingPetitPlanetChecksItImmediatelyAndKeepsTheExistingZzzDeadline()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token, "petit-planet-codes.html");
+        Assert.True(store.ApplySnapshot(Pair.Id, new DateOnly(2026, 12, 7), 1, new PromoCodeSnapshot([], null)));
+        var previousCheck = store.GetLatestCheck(Pair.Id);
+        var previousDue = ReadPersistedSchedule().Next(Pair.Id, previousCheck, clock.Now).DueAt;
+        var reopened = OpenStore(Pair, PetitPlanet);
+        var schedule = ReadPersistedSchedule();
+        var handler = new RoutingHandler(_ => Reply(HttpStatusCode.OK, html));
+        using var client = new HttpClient(handler);
+        using var worker = new Worker(CreateCheck(client, reopened, schedule), [Pair, PetitPlanet], clock);
+
+        var due = await worker.RunDueChecksAsync(token);
+
+        Assert.Equal(PetitPlanet.SourceUrl, Assert.Single(handler.Requests));
+        Assert.Equal(previousCheck, reopened.GetLatestCheck(Pair.Id));
+        Assert.Equal(previousDue, schedule.Next(Pair.Id, reopened.GetLatestCheck(Pair.Id), clock.Now).DueAt);
+        var planetCheck = Assert.IsType<CheckCycle>(reopened.GetLatestCheck(PetitPlanet.Id));
+        Assert.Equal(CheckResult.Succeeded, planetCheck.Result);
+        var planetDue = schedule.Next(PetitPlanet.Id, planetCheck, clock.Now).DueAt;
+        Assert.Equal(new[] { previousDue, planetDue }.Min(), due);
+    }
 
     [Fact]
     public async Task FirstCheckRunsImmediatelyAndSixFailuresUseOnlyFiveHourlyRetries()
@@ -32,7 +106,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         for (var attempt = 1; attempt <= 6; attempt++)
         {
             var now = clock.Now;
-            var due = await check.RunIfDueAsync(token);
+            var due = await check.RunIfDueAsync(Pair, token);
             Assert.Equal(attempt, handler.Calls);
             var stored = Assert.IsType<CheckCycle>(store.GetLatestCheck(Pair.Id));
             Assert.Equal(new DateOnly(2026, 12, 7), stored.Date);
@@ -43,7 +117,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
                 Assert.Equal(now.AddHours(1), due);
                 Assert.Equal(due, stored.NextAttemptAt);
                 clock.Now = due.AddTicks(-1);
-                Assert.Equal(due, await check.RunIfDueAsync(token));
+                Assert.Equal(due, await check.RunIfDueAsync(Pair, token));
                 Assert.Equal(attempt, handler.Calls);
             }
             else
@@ -56,7 +130,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
             clock.Now = due;
         }
 
-        await check.RunIfDueAsync(token);
+        await check.RunIfDueAsync(Pair, token);
         Assert.Equal(7, handler.Calls);
         Assert.Equal(new DateOnly(2026, 12, 8), store.GetLatestCheck(Pair.Id)?.Date);
         Assert.Equal(1, store.GetLatestCheck(Pair.Id)?.Attempt);
@@ -72,7 +146,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         var check = CreateCheck(client, store);
         clock.Now = Utc(7, 2);
 
-        Assert.Equal(Utc(8, 6), await check.RunIfDueAsync(token));
+        Assert.Equal(Utc(8, 6), await check.RunIfDueAsync(Pair, token));
         Assert.Equal(new DateOnly(2026, 12, 7), store.GetLatestCheck(Pair.Id)?.Date);
     }
 
@@ -155,7 +229,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
         using var client = new HttpClient(handler);
         var check = CreateCheck(client, store);
-        clock.Now = await check.RunIfDueAsync(token);
+        clock.Now = await check.RunIfDueAsync(Pair, token);
         var previous = store.GetCatalog(Pair.Id);
 
         handler.Response = () =>
@@ -169,7 +243,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
             return response;
         };
 
-        Assert.Equal(clock.Now.AddHours(1), await check.RunIfDueAsync(token));
+        Assert.Equal(clock.Now.AddHours(1), await check.RunIfDueAsync(Pair, token));
         Assert.Equal(CheckResult.Retry, store.GetLatestCheck(Pair.Id)?.Result);
         var catalog = store.GetCatalog(Pair.Id);
         Assert.Equal(previous.LastSuccessfulAt, catalog.LastSuccessfulAt);
@@ -185,20 +259,20 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         using var client = new HttpClient(handler);
         var check = CreateCheck(client, store);
         store.Subscribe(123, Pair.Id, SubscriptionFormat.Text);
-        Assert.Equal(Utc(8, 6), await check.RunIfDueAsync(token));
+        Assert.Equal(Utc(8, 6), await check.RunIfDueAsync(Pair, token));
         var firstSuccess = store.GetCatalog(Pair.Id).LastSuccessfulAt;
         var firstBatch = store.GetLatestBatch(Pair.Id)?.Id;
         var firstJob = Assert.Single(store.GetDueImmediateDeliveries(10)).Id;
 
         handler.Response = () => Reply(HttpStatusCode.OK, "<html>Please wait</html>");
         clock.Now = Utc(8, 6);
-        Assert.Equal(Utc(8, 7), await check.RunIfDueAsync(token));
+        Assert.Equal(Utc(8, 7), await check.RunIfDueAsync(Pair, token));
         Assert.Equal(2, handler.Calls);
 
         var reopened = OpenStore();
         var restartedCheck = CreateCheck(client, reopened);
         clock.Now = Utc(8, 6).AddMinutes(30);
-        Assert.Equal(Utc(8, 7), await restartedCheck.RunIfDueAsync(token));
+        Assert.Equal(Utc(8, 7), await restartedCheck.RunIfDueAsync(Pair, token));
         Assert.Equal(2, handler.Calls);
         Assert.Equal(firstSuccess, reopened.GetCatalog(Pair.Id).LastSuccessfulAt);
         Assert.Equal(firstBatch, reopened.GetLatestBatch(Pair.Id)?.Id);
@@ -206,7 +280,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
 
         handler.Response = () => Reply(HttpStatusCode.OK, html);
         clock.Now = Utc(8, 7);
-        Assert.Equal(Utc(9, 6), await restartedCheck.RunIfDueAsync(token));
+        Assert.Equal(Utc(9, 6), await restartedCheck.RunIfDueAsync(Pair, token));
         Assert.Equal(3, handler.Calls);
         Assert.Equal(2, reopened.GetLatestCheck(Pair.Id)?.Attempt);
         Assert.Equal(CheckResult.Succeeded, reopened.GetLatestCheck(Pair.Id)?.Result);
@@ -224,12 +298,12 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         var handler = new StubHandler(() => Reply(HttpStatusCode.Accepted, ""));
         using var client = new HttpClient(handler);
         var check = CreateCheck(client, store);
-        Assert.Equal(Utc(8, 0), await check.RunIfDueAsync(token));
+        Assert.Equal(Utc(8, 0), await check.RunIfDueAsync(Pair, token));
 
         clock.Now = Utc(10, 10);
         handler.Response = () => Reply(HttpStatusCode.OK, html);
-        Assert.Equal(Utc(11, 6), await check.RunIfDueAsync(token));
-        Assert.Equal(Utc(11, 6), await check.RunIfDueAsync(token));
+        Assert.Equal(Utc(11, 6), await check.RunIfDueAsync(Pair, token));
+        Assert.Equal(Utc(11, 6), await check.RunIfDueAsync(Pair, token));
 
         Assert.Equal(2, handler.Calls);
         Assert.Equal(new DateOnly(2026, 12, 10), store.GetLatestCheck(Pair.Id)?.Date);
@@ -254,7 +328,7 @@ public sealed class ScheduledGame8CheckTests : IDisposable
             return Reply(HttpStatusCode.OK, html);
         };
 
-        Assert.Equal(Utc(9, 6), await check.RunIfDueAsync(token));
+        Assert.Equal(Utc(9, 6), await check.RunIfDueAsync(Pair, token));
         Assert.Equal(1, handler.Calls);
         Assert.Equal(new DateOnly(2026, 12, 8), store.GetLatestCheck(Pair.Id)?.Date);
         Assert.Equal(1, store.GetLatestCheck(Pair.Id)?.Attempt);
@@ -267,10 +341,10 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         var check = CreateCheck(client, store);
         using var stopped = new CancellationTokenSource();
         await stopped.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.RunIfDueAsync(stopped.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => check.RunIfDueAsync(Pair, stopped.Token));
         Assert.Null(store.GetLatestCheck(Pair.Id));
 
-        Assert.Equal(Utc(7, 6), await check.RunIfDueAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(Utc(7, 6), await check.RunIfDueAsync(Pair, TestContext.Current.CancellationToken));
         Assert.Equal("Game8 request timed out.", store.GetLatestCheck(Pair.Id)?.Diagnostic);
     }
 
@@ -285,23 +359,26 @@ public sealed class ScheduledGame8CheckTests : IDisposable
         }));
         var check = CreateCheck(client, store);
 
-        Assert.Equal(Utc(7, 6), await check.RunIfDueAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(Utc(7, 6), await check.RunIfDueAsync(Pair, TestContext.Current.CancellationToken));
         Assert.Contains("unsupported character encoding", store.GetLatestCheck(Pair.Id)?.Diagnostic);
     }
 
-    private PromoCodeStore OpenStore()
+    private PromoCodeStore OpenStore(params PromoCodePair[] pairs)
     {
         var database = new SqliteDatabase(path, DatabaseKey);
-        database.Initialize(Moscow, Pair);
+        database.Initialize(Moscow, pairs.Length == 0 ? [Pair] : pairs);
         return new PromoCodeStore(database, clock, Moscow);
     }
 
-    private ScheduledGame8Check CreateCheck(HttpClient client, PromoCodeStore storage) =>
-        new(Pair, new Game8PageClient(client), new Game8PageParser(), storage, Schedule, clock,
+    private DailyCheckSchedule ReadPersistedSchedule() =>
+        DailyCheckSchedule.WithJitter(new TimeOnly(9, 0), Moscow, new SqliteDatabase(path, DatabaseKey).ReadScheduleSeed());
+
+    private ScheduledGame8Check CreateCheck(HttpClient client, PromoCodeStore storage, DailyCheckSchedule? schedule = null) =>
+        new(new Game8PageClient(client), new Game8PageParser(), storage, schedule ?? Schedule, clock,
             NullLogger<ScheduledGame8Check>.Instance);
 
-    private static Task<string> ReadFixture(CancellationToken token) =>
-        File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", "zzz-codes.html"), token);
+    private static Task<string> ReadFixture(CancellationToken token, string name = "zzz-codes.html") =>
+        File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", name), token);
 
     private static DateTimeOffset Utc(int day, int hour) => new(2026, 12, day, hour, 0, 0, TimeSpan.Zero);
 
@@ -336,6 +413,18 @@ public sealed class ScheduledGame8CheckTests : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             Calls++;
             return Task.FromResult(Response());
+        }
+    }
+
+    private sealed class RoutingHandler(Func<Uri, HttpResponseMessage> route) : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Requests.Add(request.RequestUri!);
+            return Task.FromResult(route(request.RequestUri!));
         }
     }
 }

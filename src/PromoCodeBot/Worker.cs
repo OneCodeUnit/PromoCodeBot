@@ -1,20 +1,35 @@
+using PromoCodeBot.Catalog;
 using PromoCodeBot.Game8;
 
 namespace PromoCodeBot;
 
-internal sealed class Worker(ScheduledGame8Check check, TimeProvider timeProvider) : BackgroundService
+internal sealed class Worker(ScheduledGame8Check check, IEnumerable<PromoCodePair> configuredPairs, TimeProvider timeProvider)
+    : BackgroundService
 {
-    /// <summary>Повторяет плановую проверку и ждёт рассчитанный интервал до следующего запуска.</summary>
+    private readonly PromoCodePair[] pairs = configuredPairs.ToArray();
+
+    /// <summary>Проверяет все пары по их расписанию и ждёт ближайшего срока среди них.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {
-            var runAt = await check.RunIfDueAsync(stoppingToken);
+            var runAt = await RunDueChecksAsync(stoppingToken);
             var delay = runAt - timeProvider.GetUtcNow();
             if (delay > TimeSpan.Zero)
             {
                 await Task.Delay(delay, timeProvider, stoppingToken);
             }
         }
+    }
+
+    internal async Task<DateTimeOffset> RunDueChecksAsync(CancellationToken stoppingToken)
+    {
+        var deadlines = new DateTimeOffset[pairs.Length];
+        for (var index = 0; index < pairs.Length; index++)
+        {
+            deadlines[index] = await check.RunIfDueAsync(pairs[index], stoppingToken);
+        }
+
+        return deadlines.Min();
     }
 }

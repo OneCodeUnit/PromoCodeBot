@@ -50,8 +50,7 @@ builder.Services.AddHttpClient<Game8PageClient>(client =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd("PromoCodeBot/1.0");
 });
 builder.Services.AddSingleton<Game8PageParser>();
-builder.Services.AddSingleton(services =>
-    ActivatorUtilities.CreateInstance<ScheduledGame8Check>(services, PromoCodePair.ZenlessZoneZeroGame8));
+builder.Services.AddSingleton<ScheduledGame8Check>();
 builder.Services.AddHostedService<Worker>();
 
 if ((config["Telegram:Token"] ?? config["TELEGRAM_BOT_TOKEN"]) is { } token && !string.IsNullOrWhiteSpace(token))
