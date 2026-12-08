@@ -1,3 +1,4 @@
+using AngleSharp.Html.Parser;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Game8;
 
@@ -10,6 +11,24 @@ public sealed class Game8PageParserTests
     private const string StreamNote = "<p class='a-paragraph'><b>STREAM</b> expires on <b>April 9, 2031</b> at <b>9:30 PM (UTC+8)</b>.</p>";
     private static readonly Uri ArticleUrl = PromoCodePair.ZenlessZoneZeroGame8.SourceUrl;
     private readonly Game8PageParser parser = new();
+
+    [Fact]
+    public async Task PetitPlanetFixtureContainsTheCompleteActiveCodesTable()
+    {
+        using var document = new HtmlParser().ParseDocument(await ReadFixture("petit-planet-codes.html"));
+        var article = Assert.Single(document.QuerySelectorAll(".archive-style-wrapper"));
+        Assert.Equal(["Petit Planet Codes", "All Active Redeem Codes", "Complete Events for More Freebies", "How to Redeem Petit Planet Codes"],
+            article.QuerySelectorAll("h2, h3, h4").Select(heading => heading.TextContent));
+        var tables = article.QuerySelectorAll("table");
+        Assert.Equal(2, tables.Length);
+        Assert.Equal(["Redeem Codes", "Rewards"], tables[0].QuerySelectorAll("th").Select(header => header.TextContent));
+        Assert.Equal(15, tables[0].QuerySelectorAll("tr").Length);
+        Assert.Equal(
+            ["PTPL1204LIFE3", "PTPL1204PLANET", "PTPL1204GA", "PTPL1204MIRALA", "PTPL1204LOOPY", "PTPL1204WINX",
+                "PTPL1204LIFESIM", "PTPL1204SMURFS", "PTPL1204MUFFIN", "PTPL1204CHIITAN", "EB6BZW2FK4YV",
+                "PTPL1204COZY", "CUPTPL1204", "PTPL1204"],
+            tables[0].QuerySelectorAll("input.a-clipboard__textInput").Select(input => input.GetAttribute("value")));
+    }
 
     [Fact]
     public async Task ParsesCodesAndRewardsFromTheReferenceSnapshot()
