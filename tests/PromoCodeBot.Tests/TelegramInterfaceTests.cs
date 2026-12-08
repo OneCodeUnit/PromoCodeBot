@@ -1107,24 +1107,27 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.Unauthorized)]
-    [InlineData(HttpStatusCode.Forbidden)]
-    public async Task PollingStopsWhenTelegramRejectsAuthorization(HttpStatusCode status)
+    [InlineData("getMe", HttpStatusCode.Unauthorized)]
+    [InlineData("getMe", HttpStatusCode.Forbidden)]
+    [InlineData("getUpdates", HttpStatusCode.Unauthorized)]
+    public async Task HostStopsWhenTelegramRejectsBotAuthorization(string method, HttpStatusCode status)
     {
-        api.GetMeFailure = status;
+        api.AuthorizationFailure = (method, status);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         using var worker = new TelegramWorker(bot, updates, clock, NullLogger<TelegramWorker>.Instance);
-        await worker.StartAsync(timeout.Token);
-        try
-        {
-            await worker.ExecuteTask!.WaitAsync(timeout.Token);
-            Assert.Equal("getMe", Assert.Single(api.Calls).Method);
-        }
-        finally
-        {
-            await worker.StopAsync(TestContext.Current.CancellationToken);
-        }
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IHostedService>(worker);
+        using var host = builder.Build();
+        var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = stopping.Register(() => stopped.TrySetResult());
+        await host.StartAsync(timeout.Token);
+        await stopped.Task.WaitAsync(timeout.Token);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StopAsync(timeout.Token));
+        Assert.Contains($"API status {(int)status}", failure.Message);
+        Assert.Null(failure.InnerException);
+        Assert.Equal(method, api.Calls.Last().Method);
     }
 
     private Task Command(string text) => updates.HandleAsync(
@@ -1249,7 +1252,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         public Func<ApiCall, HttpResponseMessage?>? OverrideSend { get; set; }
         public Func<ApiCall, CancellationToken, Task>? OverrideSendAsync { get; set; }
         public bool FailFirstGetMe { get; set; }
-        public HttpStatusCode? GetMeFailure { get; set; }
+        public (string Method, HttpStatusCode Status)? AuthorizationFailure { get; set; }
         public bool ReturnStartFromPolling { get; set; }
         public TaskCompletionSource SecondPoll { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int polls;
@@ -1270,8 +1273,9 @@ public sealed class TelegramInterfaceTests : IDisposable
                 throw new HttpRequestException("Temporary network outage");
             }
 
-            if (method == "getMe" && GetMeFailure is { } status)
+            if (AuthorizationFailure is { } rejected && method == rejected.Method)
             {
+                var status = rejected.Status;
                 return Reply(status, JsonSerializer.Serialize(new { ok = false, error_code = (int)status, description = status.ToString() }));
             }
 

@@ -32,8 +32,17 @@ internal sealed class TelegramWorker(
                 var identity = await bot.GetMe(stoppingToken);
                 await bot.DeleteWebhook(dropPendingUpdates: false, cancellationToken: stoppingToken);
                 await bot.SetMyCommands(Commands, scope: new BotCommandScopeAllPrivateChats(), cancellationToken: stoppingToken);
-                await bot.ReceiveAsync((_, update, token) => updates.HandleAsync(update, identity.Username, token),
-                    (_, exception, token) => ReportAndWaitAsync(exception, token),
+                var handler = new DefaultUpdateHandler((_, update, token) => updates.HandleAsync(update, identity.Username, token),
+                    (_, exception, source, token) =>
+                    {
+                        if (source != HandleErrorSource.HandleUpdateError && exception is ApiRequestException { ErrorCode: 401 or 403 })
+                        {
+                            throw exception;
+                        }
+
+                        return ReportAndWaitAsync(exception, token);
+                    });
+                await bot.ReceiveAsync(handler,
                     new ReceiverOptions { AllowedUpdates = [UpdateType.Message, UpdateType.CallbackQuery] }, stoppingToken);
                 return;
             }
@@ -43,9 +52,8 @@ internal sealed class TelegramWorker(
             }
             catch (ApiRequestException exception) when (exception.ErrorCode is 401 or 403)
             {
-                logger.LogError("Telegram authorization failed with API status {Status}. Check the configured bot token.",
-                    exception.ErrorCode);
-                return;
+                throw new InvalidOperationException(
+                    $"Telegram authorization failed with API status {exception.ErrorCode}. Check the configured bot token.");
             }
             catch (Exception exception) when (exception is HttpRequestException or RequestException or OperationCanceledException)
             {
