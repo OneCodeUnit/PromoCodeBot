@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -9,6 +10,7 @@ namespace PromoCodeBot.Telegram;
 internal static class TelegramCards
 {
     private const int MessageLimit = 4096;
+    private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
     private static readonly Dictionary<string, string> RewardEmoji = new(StringComparer.OrdinalIgnoreCase)
     {
         ["Polychrome"] = "🌈",
@@ -159,6 +161,12 @@ internal static class TelegramCards
             ? new Part(code.Code, Link: pair.GetRedemptionUrl(code.Code))
             : new Part(code.Code, "code");
         var result = new List<Part[]> { code.Region is { Length: > 0 } region ? [codePart, new($" {region}")] : [codePart] };
+        if (code.Game8DateAdded is { } dateAdded &&
+            DateOnly.TryParseExact($"2000-{dateAdded}", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+        {
+            result.Add([new($"Добавлен на Game8 {date.ToString("d MMMM", Russian)}")]);
+        }
+
         result.AddRange(code.Rewards.Select(reward => new Part[]
         {
             new($"{RewardEmoji.GetValueOrDefault(reward.Name, "🎁")} "),

@@ -27,6 +27,8 @@ public sealed class TelegramInterfaceTests : IDisposable
     private const long Owner = 9_000_000_001;
     private const long Other = 9_000_000_002;
     private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
+    private static readonly PromoCodePair PetitPlanet = PromoCodePair.PetitPlanetGame8;
+    private static readonly PromoCodePair[] Pairs = [Pair, PetitPlanet];
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private static readonly DateOnly FirstDay = new(2026, 12, 7);
     private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-telegram-{Guid.NewGuid():N}", "bot.db");
@@ -40,11 +42,113 @@ public sealed class TelegramInterfaceTests : IDisposable
     public TelegramInterfaceTests()
     {
         var database = new SqliteDatabase(path, DatabaseKey);
-        database.Initialize(Moscow, Pair);
+        database.Initialize(Moscow, Pairs);
         store = new PromoCodeStore(database, clock, Moscow);
         http = new HttpClient(api);
         bot = new TelegramBotClient(new TelegramBotClientOptions("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi") { RetryCount = 0 }, http);
-        updates = new TelegramUpdateHandler(bot, new TelegramMessages(bot), store, [Pair], Moscow);
+        updates = new TelegramUpdateHandler(bot, new TelegramMessages(bot), store, Pairs, Moscow);
+    }
+
+    [Fact]
+    public async Task BothGamesHaveIndependentTelegramSubscriptionsAndDelivery()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var planetCode = Code("PLANET") with { Game8DateAdded = "12-08" };
+        Apply(Code("ZZZCODE"));
+        Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([planetCode], null)));
+
+        foreach (var (pair, format) in new[] { (Pair, "Текст"), (PetitPlanet, "Ссылка") })
+        {
+            await Command("/subscribe");
+            Assert.Contains($"game:subscribe:{Pair.Id}", Buttons(api.Last("sendMessage")));
+            Assert.Contains($"game:subscribe:{PetitPlanet.Id}", Buttons(api.Last("sendMessage")));
+            await Callback(ButtonData(api.Last("sendMessage"), pair.GameName));
+            await Callback(ButtonData(api.Last("editMessageText"), "Game8"));
+            await Callback(ButtonData(api.Last("editMessageText"), format));
+            await Callback(ButtonData(api.Last("editMessageText"), "Подтвердить"));
+        }
+
+        await Callback($"confirm:{Pair.Id}:text", chat: Other);
+        using var delivery = CreateDeliveryWorker();
+        var welcomeStart = api.Calls.Count;
+        await DrainDeliveriesAsync(delivery, token);
+        var welcomes = api.Calls.Skip(welcomeStart).Where(call => call.Method == "sendMessage").ToArray();
+        Assert.Equal(3, welcomes.Length);
+        var planetWelcome = Assert.Single(welcomes, call => Text(call).Contains("Petit Planet"));
+        Assert.Equal(Owner, ChatId(planetWelcome));
+        Assert.Contains("https://planet.hoyoverse.com/en-us/redeem?code=PLANET", Text(planetWelcome));
+        Assert.Contains(DatedLine("8 декабря"), Text(planetWelcome));
+        var zzzWelcomes = welcomes.Where(call => Text(call).Contains("Zenless Zone Zero")).ToArray();
+        Assert.Equal(new[] { Owner, Other }, zzzWelcomes.Select(ChatId).Order());
+        Assert.All(zzzWelcomes, call =>
+        {
+            Assert.Contains("<code>ZZZCODE</code>", Text(call));
+            Assert.DoesNotContain("Добавлен на Game8", Text(call));
+        });
+
+        await Command("/subscriptions");
+        var subscriptions = api.Last("sendMessage");
+        Assert.Contains("Zenless Zone Zero", Text(subscriptions));
+        Assert.Contains("Petit Planet", Text(subscriptions));
+        var formatButton = ButtonData(subscriptions, "Формат · Petit Planet × Game8");
+        await Callback(formatButton);
+        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
+        await Callback(formatButton);
+        await Callback(ButtonData(api.Last("editMessageText"), "Текст"));
+
+        foreach (var command in new[] { "codes", "new" })
+        {
+            await Command($"/{command}");
+            await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet"));
+            await Callback(ButtonData(api.Last("editMessageText"), "Game8"));
+            var card = api.Last("editMessageText");
+            Assert.Contains("Petit Planet", Text(card));
+            Assert.Contains("<code>PLANET</code>", Text(card));
+            Assert.Contains(DatedLine("8 декабря"), Text(card));
+            await Callback(ButtonData(card, "Назад"));
+            Assert.Equal($"pair:{command}:{PetitPlanet.Id}", ButtonData(api.Last("editMessageText"), "Game8"));
+        }
+
+        await Callback("hour:18:subscriptions");
+        var planet = Assert.Single(store.GetSubscriptions(Owner), subscription => subscription.PairId == PetitPlanet.Id);
+        var sends = api.Count("sendMessage");
+        Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([planetCode], null)));
+        await DrainDeliveriesAsync(delivery, token);
+        Assert.Equal(sends, api.Count("sendMessage"));
+
+        await Command("/unsubscribe");
+        await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet × Game8"));
+        await Callback(ButtonData(api.Last("editMessageText"), "Отписаться"));
+        Assert.Equal(Pair.Id, Assert.Single(store.GetSubscriptions(Owner)).PairId);
+        Assert.Equal(18, store.GetNotificationHour(Owner));
+
+        Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([Code("ZZZNEW")], null)));
+        var groups = store.GetDueHourlyDeliveries(clock.Now.AddDays(1));
+        var ownerGroup = Assert.Single(groups);
+        Assert.Equal(Owner, ownerGroup.Subscription.ChatId);
+        Assert.Equal(Pair.Id, ownerGroup.Subscription.PairId);
+        clock.Now = clock.Now.AddDays(1);
+        await delivery.PlanHourlyGroupAsync(ownerGroup, token);
+        var newStart = api.Calls.Count;
+        await DrainDeliveriesAsync(delivery, token);
+        var sent = api.Calls.Skip(newStart).Where(call => call.Method == "sendMessage").ToArray();
+        Assert.Equal(new[] { Owner, Other }, sent.Select(ChatId).Order());
+        Assert.All(sent, call => Assert.Contains("<code>ZZZNEW</code>", Text(call)));
+
+        await Callback($"confirm:{PetitPlanet.Id}:link");
+        Assert.Equal(2, store.GetSubscriptions(Owner).Count);
+        Assert.DoesNotContain(store.GetSubscriptions(Owner), subscription => subscription.Id == planet.Id);
+        await Command("/unsubscribe");
+        await Callback(ButtonData(api.Last("sendMessage"), "Удалить данные из базы бота"));
+        var confirm = ButtonData(api.Last("editMessageText"), "Удалить данные");
+        await Callback(confirm, markup: new InlineKeyboardMarkup([[InlineKeyboardButton.WithCallbackData("Удалить данные", confirm)]]));
+        Assert.Empty(store.GetSubscriptions(Owner));
+        Assert.Null(store.GetNotificationHour(Owner));
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
+        Assert.Equal(Pair.Id, Assert.Single(store.GetSubscriptions(Other)).PairId);
+
+        Assert.All(api.Calls.Where(call => call.Payload.TryGetProperty("reply_markup", out _))
+            .SelectMany(Buttons), data => Assert.InRange(Encoding.UTF8.GetByteCount(Assert.IsType<string>(data)), 1, 64));
     }
 
     [Fact]
@@ -311,12 +415,14 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([stream], null)));
 
         await Command("/new");
-
-        var text = Text(api.Last("sendMessage"));
+        await Callback(ButtonData(api.Last("sendMessage"), "Zenless Zone Zero"));
+        await Callback(ButtonData(api.Last("editMessageText"), "Game8"));
+        var card = api.Last("editMessageText");
+        var text = Text(card);
         Assert.Contains("Подборка от 07.12.2026 12:00 Europe/Moscow утратила актуальность", text);
         Assert.DoesNotContain("ALPHA", text);
         Assert.DoesNotContain("STREAM", text);
-        Assert.Equal("menu", ButtonData(api.Last("sendMessage"), "Назад"));
+        Assert.Equal($"game:new:{Pair.Id}", ButtonData(card, "Назад"));
     }
 
     [Fact]
@@ -507,6 +613,59 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
+    public async Task DatedPetitPlanetCardsSplitAndSavedDeliveryResumesWithFilteredLinks()
+    {
+        var first = Code("ALPHA") with { Game8DateAdded = "12-08", Note = new string('a', 2800) };
+        var second = Code("BETA") with
+        {
+            Game8DateAdded = "02-29",
+            Note = new string('b', 2800),
+            Rewards = [new PromoCodeReward("Quartz", 3, new Uri("https://game8.co/item"), null)]
+        };
+        var subscription = store.Subscribe(Owner, PetitPlanet.Id, SubscriptionFormat.Text).Subscription;
+        Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([first, second], null)));
+        var cards = TelegramCards.Render("Petit Planet", PetitPlanet, SubscriptionFormat.Text, [first, second]);
+        Assert.Equal(2, cards.Count);
+        Assert.Contains(DatedLine("8 декабря"), cards[0]);
+        Assert.Contains(DatedLine("29 февраля"), cards[1]);
+        Assert.All(cards, card => Assert.InRange(XElement.Parse($"<root>{card}</root>").Value.Length, 1, 4096));
+
+        var job = Assert.Single(store.GetDueImmediateDeliveries(10));
+        store.PlanDelivery([job], (kind, items) =>
+        {
+            var draft = TelegramCards.Plan(PetitPlanet, kind, items);
+            Assert.Equal(2, draft.Parts.Length);
+            var fragment = Assert.Single(draft.Parts[1]);
+            draft.Parts[1][0] = fragment with
+            {
+                Link = fragment.Link + "\n<a href=\"https://elsewhere.example/reward\">Legacy reward</a>"
+            };
+            return draft;
+        });
+        var token = TestContext.Current.CancellationToken;
+        using var delivery = CreateDeliveryWorker();
+        await delivery.RunOneAsync(token);
+        Assert.Contains("<code>ALPHA</code>", Text(api.Last("sendMessage")));
+
+        var reopened = ReopenStore();
+        Assert.True(reopened.ChangeFormat(Owner, PetitPlanet.Id, subscription.Id, SubscriptionFormat.Link));
+        using var resumedDelivery = CreateDeliveryWorker(reopened);
+        clock.Now = clock.Now.AddSeconds(1);
+        await resumedDelivery.RunOneAsync(token);
+
+        var message = Text(api.Last("sendMessage"));
+        Assert.Contains(DatedLine("29 февраля"), message);
+        Assert.Contains("Legacy reward", message);
+        Assert.DoesNotContain("ALPHA", message);
+        var markup = XElement.Parse($"<root>{message}</root>");
+        Assert.Equal(["https://planet.hoyoverse.com/en-us/redeem?code=BETA", "https://game8.co/item"],
+            markup.Elements("a").Select(element => element.Attribute("href")?.Value));
+        Assert.InRange(markup.Value.Length, 1, 4096);
+        Assert.Null(reopened.GetNextDeliveryPlan());
+        Assert.Equal(2, api.Count("sendMessage"));
+    }
+
+    [Fact]
     public async Task ExpiringBetweenPlanningAndDeliveryCompletesWithoutSending()
     {
         store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
@@ -669,7 +828,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     private PromoCodeStore ReopenStore()
     {
         var database = new SqliteDatabase(path, DatabaseKey);
-        database.Initialize(Moscow, Pair);
+        database.Initialize(Moscow, Pairs);
         return new PromoCodeStore(database, clock, Moscow);
     }
 
@@ -677,7 +836,25 @@ public sealed class TelegramInterfaceTests : IDisposable
     {
         var targetStore = storage ?? store;
         return new TelegramDeliveryWorker(targetStore, new HourlyNotificationQueue(targetStore, clock, Moscow),
-            new TelegramMessages(bot), [Pair], clock, NullLogger<TelegramDeliveryWorker>.Instance);
+            new TelegramMessages(bot), Pairs, clock, NullLogger<TelegramDeliveryWorker>.Instance);
+    }
+
+    private async Task DrainDeliveriesAsync(TelegramDeliveryWorker delivery, CancellationToken token)
+    {
+        for (var iteration = 0; iteration < 16; iteration++)
+        {
+            if (await delivery.RunOneAsync(token) is not { } next)
+            {
+                return;
+            }
+
+            if (next > clock.Now)
+            {
+                clock.Now = next;
+            }
+        }
+
+        Assert.Fail("Pending Telegram deliveries did not drain.");
     }
 
     private Task Callback(string data, long chat = Owner, long? sender = null, InlineKeyboardMarkup? markup = null) => updates.HandleAsync(
@@ -702,6 +879,11 @@ public sealed class TelegramInterfaceTests : IDisposable
         Code("EXPIRED") with { Sections = PromoCodeSection.Livestream, DeclaredExpired = true, Note = "Game8 says <expired>." };
 
     private static string Text(ApiCall call) => call.Payload.GetProperty("text").GetString()!;
+
+    private static long ChatId(ApiCall call) =>
+        long.Parse(call.Payload.GetProperty("chat_id").ToString(), System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string DatedLine(string dayAndMonth) => $"\nДобавлен на Game8 {dayAndMonth}\n";
 
     private static string?[] Buttons(ApiCall call) =>
         call.Payload.GetProperty("reply_markup").GetProperty("inline_keyboard").EnumerateArray()
