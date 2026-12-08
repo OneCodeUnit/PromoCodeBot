@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using PromoCodeBot.Catalog;
@@ -149,6 +151,135 @@ public sealed class TelegramInterfaceTests : IDisposable
 
         Assert.All(api.Calls.Where(call => call.Payload.TryGetProperty("reply_markup", out _))
             .SelectMany(Buttons), data => Assert.InRange(Encoding.UTF8.GetByteCount(Assert.IsType<string>(data)), 1, 64));
+    }
+
+    [Fact]
+    public async Task RegisteredServicesDeliverOnePetitPlanetBatchAndKeepItsDateAfterFailureAndRestart()
+    {
+        const string newCode = "PTPLNEW2026";
+        const string newRow = """
+            <tr>
+                <td><input class="a-clipboard__textInput" value="PTPLNEW2026"><b>Date Added</b>: 12/9</td>
+                <td><div class="align"><img data-src="/quartz.png">Quartz x3</div></td>
+            </tr>
+            """;
+        var token = TestContext.Current.CancellationToken;
+        var fixtures = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8");
+        var zzzHtml = await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, "zzz-codes.html"), token);
+        var planetHtml = await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, "petit-planet-codes.html"), token);
+        var pages = new Dictionary<Uri, string> { [Pair.SourceUrl] = zzzHtml, [PetitPlanet.SourceUrl] = planetHtml };
+        var requested = new List<Uri>();
+        var acceptancePath = Path.ChangeExtension(path, "acceptance.db");
+        var keyFile = Path.Combine(Path.GetDirectoryName(path)!, "test-database-key");
+        await System.IO.File.WriteAllTextAsync(keyFile, DatabaseKey, token);
+
+        try
+        {
+            long batchId;
+            DateTimeOffset lastSuccess;
+            using (var host = BuildHost())
+            {
+                var services = host.Services;
+                var work = services.GetServices<IHostedService>().OfType<Worker>().Single();
+                var delivery = services.GetServices<IHostedService>().OfType<TelegramDeliveryWorker>().Single();
+                var handler = services.GetRequiredService<TelegramUpdateHandler>();
+                var catalog = services.GetRequiredService<PromoCodeStore>();
+
+                await work.RunDueChecksAsync(token);
+                Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl], requested);
+                Assert.Equal(14, catalog.GetCatalog(PetitPlanet.Id).ActiveCodes.Count);
+                Assert.Equal(7, catalog.GetCatalog(Pair.Id).ActiveCodes.Count);
+                await UseButtonAsync(handler, Owner, $"confirm:{Pair.Id}:text");
+                await UseButtonAsync(handler, Owner, $"confirm:{PetitPlanet.Id}:link");
+                await UseButtonAsync(handler, Other, $"confirm:{Pair.Id}:text");
+                await DrainDeliveriesAsync(delivery, token);
+                Assert.Equal(3, api.Count("sendMessage"));
+
+                clock.Now = clock.Now.AddDays(1);
+                pages[PetitPlanet.SourceUrl] = planetHtml.Insert(planetHtml.IndexOf("</table>", StringComparison.Ordinal), newRow);
+                await work.RunDueChecksAsync(token);
+                await DrainDeliveriesAsync(delivery, token);
+
+                var notice = Assert.Single(api.Calls.Where(call => call.Method == "sendMessage").Skip(3));
+                Assert.Equal(Owner, ChatId(notice));
+                Assert.Contains("Petit Planet × Game8 — новые коды", WebUtility.HtmlDecode(Text(notice)));
+                Assert.Contains($"https://planet.hoyoverse.com/en-us/redeem?code={newCode}", Text(notice));
+                Assert.Contains(DatedLine("9 декабря"), Text(notice));
+                Assert.DoesNotContain("PTPL1204LIFE3", Text(notice));
+                var batch = Assert.IsType<BatchView>(catalog.GetLatestBatch(PetitPlanet.Id));
+                batchId = batch.Id;
+                Assert.Equal(newCode, Assert.Single(batch.ActiveCodes).Key);
+                lastSuccess = Assert.IsType<DateTimeOffset>(catalog.GetCatalog(PetitPlanet.Id).LastSuccessfulAt);
+
+                clock.Now = clock.Now.AddDays(1);
+                pages[PetitPlanet.SourceUrl] = "<html><title>Incomplete response</title></html>";
+                Assert.Equal(clock.Now.AddHours(1), await work.RunDueChecksAsync(token));
+                await DrainDeliveriesAsync(delivery, token);
+                Assert.Equal(CheckResult.Retry, catalog.GetLatestCheck(PetitPlanet.Id)?.Result);
+                Assert.Equal(CheckResult.Succeeded, catalog.GetLatestCheck(Pair.Id)?.Result);
+                Assert.Equal(lastSuccess, catalog.GetCatalog(PetitPlanet.Id).LastSuccessfulAt);
+                Assert.Equal(batchId, catalog.GetLatestBatch(PetitPlanet.Id)?.Id);
+                Assert.Equal(4, api.Count("sendMessage"));
+            }
+
+            using var connection = new SqliteDatabase(acceptancePath, DatabaseKey).CreateConnection();
+            SqliteConnection.ClearPool(connection);
+            using var restarted = BuildHost();
+            var reopenedCatalog = restarted.Services.GetRequiredService<PromoCodeStore>();
+            Assert.Equal(15, reopenedCatalog.GetCatalog(PetitPlanet.Id).ActiveCodes.Count);
+            Assert.Equal(lastSuccess, reopenedCatalog.GetCatalog(PetitPlanet.Id).LastSuccessfulAt);
+            Assert.Equal(batchId, reopenedCatalog.GetLatestBatch(PetitPlanet.Id)?.Id);
+            Assert.Equal("12-09", Assert.Single(reopenedCatalog.GetLatestBatch(PetitPlanet.Id)!.ActiveCodes).Game8DateAdded);
+            var reopenedWorker = restarted.Services.GetServices<IHostedService>().OfType<Worker>().Single();
+            Assert.Equal(clock.Now.AddHours(1), await reopenedWorker.RunDueChecksAsync(token));
+            Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl, Pair.SourceUrl, PetitPlanet.SourceUrl, Pair.SourceUrl, PetitPlanet.SourceUrl],
+                requested);
+
+            var reopenedHandler = restarted.Services.GetRequiredService<TelegramUpdateHandler>();
+            await UseButtonAsync(reopenedHandler, Owner, "new");
+            await UseButtonAsync(reopenedHandler, Owner, ButtonData(api.Last("editMessageText"), "Petit Planet"));
+            await UseButtonAsync(reopenedHandler, Owner, ButtonData(api.Last("editMessageText"), "Game8"));
+            var card = Text(api.Last("editMessageText"));
+            Assert.Contains(newCode, card);
+            Assert.Contains(DatedLine("9 декабря"), card);
+        }
+        finally
+        {
+            using var connection = new SqliteDatabase(acceptancePath, DatabaseKey).CreateConnection();
+            SqliteConnection.ClearPool(connection);
+            foreach (var file in new[] { keyFile, acceptancePath, acceptancePath + "-wal", acceptancePath + "-shm" })
+            {
+                System.IO.File.Delete(file);
+            }
+        }
+
+        IHost BuildHost()
+        {
+            var builder = BotHost.CreateBuilder(
+            [
+                $"--Storage:DatabaseKeyFile={keyFile}", $"--Storage:DatabasePath={acceptancePath}",
+                "--Schedule:CheckTime=09:00", "--Schedule:TimeZone=Europe/Moscow",
+                "--Telegram:Token=123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"
+            ]);
+            builder.Services.AddSingleton<TimeProvider>(clock);
+            builder.Services.AddHttpClient(nameof(Game8PageClient))
+                .ConfigurePrimaryHttpMessageHandler(() => new FixtureHttpHandler(pages, requested));
+            builder.Services.AddHttpClient("Telegram").ConfigurePrimaryHttpMessageHandler(() => api);
+            var host = builder.Build();
+            BotHost.Initialize(host);
+            return host;
+        }
+
+        Task UseButtonAsync(TelegramUpdateHandler handler, long chat, string data) => handler.HandleAsync(new Update
+        {
+            CallbackQuery = new CallbackQuery
+            {
+                Id = "acceptance-callback",
+                Data = data,
+                From = new User { Id = chat, FirstName = "Test" },
+                Message = new Message { Id = 2, Chat = new Chat { Id = chat, Type = ChatType.Private } }
+            }
+        }, "PromoTestBot", token);
     }
 
     [Fact]
@@ -910,6 +1041,20 @@ public sealed class TelegramInterfaceTests : IDisposable
     {
         public DateTimeOffset Now { get; set; } = now;
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class FixtureHttpHandler(IReadOnlyDictionary<Uri, string> pages, List<Uri> requested) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var url = request.RequestUri!;
+            requested.Add(url);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(pages[url], Encoding.UTF8, "text/html")
+            });
+        }
     }
 
     private sealed record ApiCall(string Method, JsonElement Payload);
