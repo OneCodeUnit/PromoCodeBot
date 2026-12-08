@@ -264,6 +264,16 @@ public sealed class Game8PageParserTests
         Assert.Contains("contradictory rewards for STREAM", error.Message);
     }
 
+    [Fact]
+    public void RejectsContradictoryRegionsForADuplicate()
+    {
+        var rows = TableHeader + Row("ALPHA", region: "(Asia Server)") + Row("ALPHA", region: "(Europe Server)");
+
+        var error = Assert.Throws<InvalidDataException>(() => parser.Parse(Page(activeRows: rows), Zzz));
+
+        Assert.Contains("contradictory regions for ALPHA", error.Message);
+    }
+
     [Theory]
     [InlineData("  ", "HTML is empty")]
     [InlineData("<html><title>Security check</title><p>Please wait</p></html>", "one article")]
@@ -325,8 +335,8 @@ public sealed class Game8PageParserTests
         </div>
         """;
 
-    private static string Row(string code, int reward = 120) => $"""
-        <tr><td><input class="a-clipboard__textInput" value="{code}"></td>
+    private static string Row(string code, int reward = 120, string? region = null) => $"""
+        <tr><td><input class="a-clipboard__textInput" value="{code}">{region}</td>
             <td><div class="align"><a href="/items/poly">Polychrome</a> x{reward}</div></td></tr>
         """;
 

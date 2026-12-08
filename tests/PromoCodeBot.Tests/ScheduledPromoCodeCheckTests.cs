@@ -23,6 +23,55 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
     public ScheduledPromoCodeCheckTests() => store = OpenStore();
 
     [Fact]
+    public async Task HostedWorkerChecksAtTheNearestDeadlineAndStopsWhileWaiting()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var zzzHtml = await ReadFixture(timeout.Token);
+        var planetHtml = await ReadFixture(timeout.Token, "petit-planet-codes.html");
+        var handler = new RoutingHandler(url => Reply(HttpStatusCode.OK, url == Pair.SourceUrl ? zzzHtml : planetHtml));
+        using var client = new HttpClient(handler);
+        var database = new SqliteDatabase(path, DatabaseKey);
+        database.Initialize(Moscow, Pair, PetitPlanet);
+        var timerClock = new TimerClock(clock.Now);
+        var storage = new PromoCodeStore(database, timerClock, Moscow);
+        var schedule = new DailyCheckSchedule(new TimeOnly(9, 0), Moscow,
+            (pairId, _) => pairId == Pair.Id ? TimeSpan.Zero : TimeSpan.FromMinutes(30));
+        var check = new ScheduledPromoCodeCheck([new Game8Source(new Game8PageClient(client), new Game8PageParser())],
+            storage, schedule, timerClock, NullLogger<ScheduledPromoCodeCheck>.Instance);
+        using var worker = new Worker(check, [Pair, PetitPlanet], timerClock);
+
+        await worker.StartAsync(timeout.Token);
+        try
+        {
+            var firstWait = await timerClock.Timers.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(Utc(8, 6) - clock.Now, firstWait.DueAfter);
+            Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl], handler.Requests);
+
+            timerClock.Now = Utc(8, 6).AddMinutes(-1);
+            firstWait.Fire();
+            var beforeDeadline = await timerClock.Timers.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(TimeSpan.FromMinutes(1), beforeDeadline.DueAfter);
+            Assert.Equal(2, handler.Requests.Count);
+
+            timerClock.Now = Utc(8, 6);
+            beforeDeadline.Fire();
+            var secondWait = await timerClock.Timers.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(TimeSpan.FromMinutes(30), secondWait.DueAfter);
+            Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl, Pair.SourceUrl], handler.Requests);
+            Assert.Equal(new DateOnly(2026, 12, 8), storage.GetLatestCheck(Pair.Id)?.Date);
+            Assert.Equal(new DateOnly(2026, 12, 7), storage.GetLatestCheck(PetitPlanet.Id)?.Date);
+        }
+        finally
+        {
+            await worker.StopAsync(timeout.Token);
+        }
+
+        Assert.True(worker.ExecuteTask!.IsCanceled);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
     public async Task WorkerRoutesEachPairToItsSourceAndRetriesOnlyTheFailedSource()
     {
         var otherPair = Pair with
@@ -328,6 +377,41 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         Assert.Equal(clock.Now, reopened.GetCatalog(Pair.Id).LastSuccessfulAt);
         Assert.Equal(firstBatch, reopened.GetLatestBatch(Pair.Id)?.Id);
         Assert.Equal(firstJob, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Id);
+    }
+
+    [Fact]
+    public async Task ConflictingPetitPlanetDatesCannotReplaceTheLastSuccessfulCatalog()
+    {
+        const string duplicate = """
+            <tr>
+                <td><input class="a-clipboard__textInput" value="PTPL1204LIFE3"><b>Date Added</b>: 12/9</td>
+                <td><div class="align"><img data-src="/quartz.png">Quartz x3</div></td>
+            </tr>
+            """;
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token, "petit-planet-codes.html");
+        var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
+        using var client = new HttpClient(handler);
+        var storage = OpenStore(Pair, PetitPlanet);
+        storage.Subscribe(123, PetitPlanet.Id, SubscriptionFormat.Link);
+        var check = CreateCheck(client, storage);
+        clock.Now = await check.RunIfDueAsync(PetitPlanet, token);
+        var previous = storage.GetCatalog(PetitPlanet.Id);
+        var batch = Assert.IsType<BatchView>(storage.GetLatestBatch(PetitPlanet.Id));
+        var queued = Assert.Single(storage.GetDueImmediateDeliveries(10));
+
+        handler.Response = () => Reply(HttpStatusCode.OK, html.Insert(html.IndexOf("</table>", StringComparison.Ordinal), duplicate));
+
+        Assert.Equal(clock.Now.AddHours(1), await check.RunIfDueAsync(PetitPlanet, token));
+        var failure = Assert.IsType<CheckCycle>(storage.GetLatestCheck(PetitPlanet.Id));
+        Assert.Equal(CheckResult.Retry, failure.Result);
+        Assert.Contains("contradictory added dates for PTPL1204LIFE3", failure.Diagnostic);
+        var catalog = storage.GetCatalog(PetitPlanet.Id);
+        Assert.Equal(previous.LastSuccessfulAt, catalog.LastSuccessfulAt);
+        Assert.Equal(previous.ActiveCodes.Select(code => (code.Key, code.SourceDateAdded)),
+            catalog.ActiveCodes.Select(code => (code.Key, code.SourceDateAdded)));
+        Assert.Equal(batch.Id, storage.GetLatestBatch(PetitPlanet.Id)?.Id);
+        Assert.Equal(queued.Id, Assert.Single(storage.GetDueImmediateDeliveries(10)).Id);
     }
 
     [Fact]

@@ -500,19 +500,47 @@ public sealed class TelegramInterfaceTests : IDisposable
         await Callback(confirm, sender: Other, markup: markup);
         Assert.Single(store.GetSubscriptions(Owner));
 
-        await Callback(delete);
-        await Callback(confirm, markup: markup);
-        Assert.Contains("Ваши данные удалены", Text(api.Last("editMessageText")));
-        store.CompleteDeliveryPart(part, clock.Now.AddSeconds(1));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var sendStarted = new TaskCompletionSource<ApiCall>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishSend = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.OverrideSendAsync = async (call, token) =>
+        {
+            if (Text(call).Contains("code=ALPHA", StringComparison.Ordinal))
+            {
+                sendStarted.SetResult(call);
+                await finishSend.Task.WaitAsync(token);
+            }
+        };
+        using var worker = CreateDeliveryWorker();
+        var sending = worker.RunOneAsync(timeout.Token);
+        try
+        {
+            var call = await sendStarted.Task.WaitAsync(timeout.Token);
+            Assert.Equal(Owner, ChatId(call));
+
+            await Callback(delete);
+            await Callback(confirm, markup: markup);
+            Assert.Contains("Ваши данные удалены", Text(api.Last("editMessageText")));
+            Assert.False(sending.IsCompleted);
+        }
+        finally
+        {
+            finishSend.SetResult();
+            await sending;
+        }
+
         Assert.False(store.BlockDeliveries(part.Subscription));
 
         var reopened = ReopenStore();
         Assert.Empty(reopened.GetSubscriptions(Owner));
         Assert.Null(reopened.GetNotificationHour(Owner));
-        Assert.Null(reopened.GetNextDeliveryPlan());
+        Assert.Null(reopened.GetDeliveryPart(part.PlanId));
         Assert.Equal(otherSubscription, Assert.Single(reopened.GetSubscriptions(Other)));
         Assert.Equal(20, reopened.GetNotificationHour(Other));
-        Assert.Equal(Other, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Subscription.ChatId);
+        var otherPlan = Assert.IsType<DeliverySlot>(reopened.GetNextDeliveryPlan());
+        Assert.Equal(otherSubscription, reopened.GetDeliveryPart(otherPlan.Id)?.Subscription);
+        Assert.Empty(reopened.GetDueImmediateDeliveries(10));
 
         using var connection = new SqliteDatabase(path, DatabaseKey).Open();
         using var state = connection.CreateCommand();
@@ -560,6 +588,34 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal($"game:codes:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Назад"));
         await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
         Assert.Contains($"pair:codes:{Pair.Id}", Buttons(api.Last("editMessageText")));
+    }
+
+    [Theory]
+    [InlineData("codes", "Действующих кодов нет.")]
+    [InlineData("new", "Новых подборок пока нет.")]
+    public async Task ManualCatalogDistinguishesWaitingFromAnEmptySuccessfulCheck(string command, string emptyMessage)
+    {
+        await OpenCatalogAsync();
+        var waiting = api.Last("editMessageText");
+        Assert.Contains("Жду первой проверки источника.", Text(waiting));
+        Assert.Equal($"game:{command}:{Pair.Id}", ButtonData(waiting, "Назад"));
+
+        Apply();
+        await OpenCatalogAsync();
+
+        var empty = api.Last("editMessageText");
+        Assert.Contains(emptyMessage, Text(empty));
+        Assert.Contains("Последняя успешная проверка", Text(empty));
+        Assert.Equal($"game:{command}:{Pair.Id}", ButtonData(empty, "Назад"));
+        await Callback(ButtonData(empty, "Назад"));
+        Assert.Equal($"pair:{command}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Game8"));
+
+        async Task OpenCatalogAsync()
+        {
+            await Command($"/{command}");
+            await Callback(ButtonData(api.Last("sendMessage"), Pair.GameName));
+            await Callback(ButtonData(api.Last("editMessageText"), "Game8"));
+        }
     }
 
     [Fact]
@@ -696,20 +752,28 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Null(store.GetNextDeliveryPlan());
     }
 
-    [Fact]
-    public async Task RateLimitPersistsRetryAfterAndPreventsEarlyAttempts()
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, 2, 2)]
+    [InlineData(HttpStatusCode.TooManyRequests, null, 30)]
+    [InlineData(HttpStatusCode.Unauthorized, null, 60)]
+    public async Task TelegramWidePauseSurvivesRestart(HttpStatusCode status, int? retryAfter, int expectedDelay)
     {
         store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
         store.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
         Apply(Code("ALPHA"));
-        api.OverrideSend = _ => FakeApi.Reply(HttpStatusCode.TooManyRequests, """
-            {"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":2}}
-            """);
+        var error = JsonSerializer.Serialize(new
+        {
+            ok = false,
+            error_code = (int)status,
+            description = status.ToString(),
+            parameters = retryAfter is { } seconds ? new { retry_after = seconds } : null
+        }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
+        api.OverrideSend = _ => FakeApi.Reply(status, error);
         using var delivery = CreateDeliveryWorker();
         var token = TestContext.Current.CancellationToken;
 
         await delivery.RunOneAsync(token);
-        var due = clock.Now.AddSeconds(2);
+        var due = clock.Now.AddSeconds(expectedDelay);
         Assert.Equal(due, store.GetNextDeliveryPlan()?.DueAt);
         Assert.Equal(1, api.Count("sendMessage"));
         Assert.Equal(due, await delivery.RunOneAsync(token));
@@ -730,6 +794,61 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal(Other, api.Last("sendMessage").Payload.GetProperty("chat_id").GetInt64());
         Assert.Null(resumedStore.GetNextDeliveryPlan());
         Assert.Empty(resumedStore.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
+    public async Task PermanentBadRequestCancelsOnlyTheRejectedDelivery()
+    {
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
+        Apply(Code("ALPHA"));
+        api.OverrideSend = call => ChatId(call) == Owner
+            ? FakeApi.Reply(HttpStatusCode.BadRequest, """
+                {"ok":false,"error_code":400,"description":"Bad Request: cannot send this message"}
+                """)
+            : null;
+        using var delivery = CreateDeliveryWorker();
+        var token = TestContext.Current.CancellationToken;
+
+        await delivery.RunOneAsync(token);
+        var remaining = Assert.IsType<DeliverySlot>(store.GetNextDeliveryPlan());
+        Assert.Equal(Other, store.GetDeliveryPart(remaining.Id)?.Subscription.ChatId);
+        Assert.Single(store.GetSubscriptions(Owner));
+
+        clock.Now = clock.Now.AddMilliseconds(50);
+        await delivery.RunOneAsync(token);
+
+        Assert.Equal([Owner, Other], api.Calls.Where(call => call.Method == "sendMessage").Select(ChatId));
+        Assert.Null(store.GetNextDeliveryPlan());
+        Assert.Empty(store.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
+    public async Task RepeatedTemporaryFailuresCapBackoffAtFiveMinutes()
+    {
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        Apply(Code("ALPHA"));
+        api.OverrideSend = _ => throw new HttpRequestException("Temporary mock network error");
+        using var delivery = CreateDeliveryWorker();
+        var token = TestContext.Current.CancellationToken;
+        int[] delays = [5, 10, 20, 40, 80, 160, 300, 300];
+
+        for (var attempt = 0; attempt < delays.Length; attempt++)
+        {
+            await delivery.RunOneAsync(token);
+            var due = clock.Now.AddSeconds(delays[attempt]);
+            Assert.Equal(due, store.GetNextDeliveryPlan()?.DueAt);
+            clock.Now = due.AddTicks(-1);
+            Assert.Equal(due, await delivery.RunOneAsync(token));
+            Assert.Equal(attempt + 1, api.Count("sendMessage"));
+            clock.Now = due;
+        }
+
+        api.OverrideSend = null;
+        await delivery.RunOneAsync(token);
+
+        Assert.Equal(delays.Length + 1, api.Count("sendMessage"));
+        Assert.Null(store.GetNextDeliveryPlan());
     }
 
     [Fact]
@@ -987,6 +1106,27 @@ public sealed class TelegramInterfaceTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task PollingStopsWhenTelegramRejectsAuthorization(HttpStatusCode status)
+    {
+        api.GetMeFailure = status;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        using var worker = new TelegramWorker(bot, updates, clock, NullLogger<TelegramWorker>.Instance);
+        await worker.StartAsync(timeout.Token);
+        try
+        {
+            await worker.ExecuteTask!.WaitAsync(timeout.Token);
+            Assert.Equal("getMe", Assert.Single(api.Calls).Method);
+        }
+        finally
+        {
+            await worker.StopAsync(TestContext.Current.CancellationToken);
+        }
+    }
+
     private Task Command(string text) => updates.HandleAsync(
         new Update { Message = new Message { Id = 1, Chat = new Chat { Id = Owner, Type = ChatType.Private }, Text = text } },
         "PromoTestBot", TestContext.Current.CancellationToken);
@@ -1107,7 +1247,9 @@ public sealed class TelegramInterfaceTests : IDisposable
         public ConcurrentQueue<ApiCall> Calls { get; } = new();
         public bool RejectRepeatedEdits { get; set; }
         public Func<ApiCall, HttpResponseMessage?>? OverrideSend { get; set; }
+        public Func<ApiCall, CancellationToken, Task>? OverrideSendAsync { get; set; }
         public bool FailFirstGetMe { get; set; }
+        public HttpStatusCode? GetMeFailure { get; set; }
         public bool ReturnStartFromPolling { get; set; }
         public TaskCompletionSource SecondPoll { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int polls;
@@ -1128,9 +1270,22 @@ public sealed class TelegramInterfaceTests : IDisposable
                 throw new HttpRequestException("Temporary network outage");
             }
 
-            if (method == "sendMessage" && OverrideSend?.Invoke(call) is { } overridden)
+            if (method == "getMe" && GetMeFailure is { } status)
             {
-                return overridden;
+                return Reply(status, JsonSerializer.Serialize(new { ok = false, error_code = (int)status, description = status.ToString() }));
+            }
+
+            if (method == "sendMessage")
+            {
+                if (OverrideSendAsync is { } asyncOverride)
+                {
+                    await asyncOverride(call, cancellationToken);
+                }
+
+                if (OverrideSend?.Invoke(call) is { } overridden)
+                {
+                    return overridden;
+                }
             }
             if (method == "editMessageText" && RejectRepeatedEdits)
             {
