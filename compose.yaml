@@ -1,7 +1,15 @@
 services:
   bot:
-    image: "${PROMOCODEBOT_IMAGE:?Set PROMOCODEBOT_IMAGE}"
+    image: "${PROMOCODEBOT_IMAGE:-ghcr.io/onecodeunit/promocodebot:latest}"
+    platform: linux/amd64
     restart: unless-stopped
+    stop_grace_period: 40s
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: local
       options:
@@ -14,10 +22,14 @@ services:
       Schedule__CheckTime: "${PROMOCODEBOT_CHECK_TIME:-09:00}"
       Schedule__TimeZone: "${PROMOCODEBOT_TIME_ZONE:-Europe/Moscow}"
       Telegram__Token: "${TELEGRAM_BOT_TOKEN:-}"
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      NO_PROXY: "${NO_PROXY:-}"
     volumes:
       - data:/app/data
     secrets:
       - database_key
+    networks:
+      - proxy
 
 secrets:
   database_key:
@@ -26,3 +38,8 @@ secrets:
 volumes:
   data:
     name: "${PROMOCODEBOT_DATA_VOLUME:-${COMPOSE_PROJECT_NAME}_data}"
+
+networks:
+  proxy:
+    name: "${CADDY_NETWORK:-proxy}"
+    external: true
