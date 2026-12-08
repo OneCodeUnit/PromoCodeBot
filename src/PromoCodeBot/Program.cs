@@ -40,6 +40,7 @@ builder.Services.AddSingleton(timeZone);
 builder.Services.AddSingleton(services => DailyCheckSchedule.WithJitter(
     checkTime, timeZone, services.GetRequiredService<SqliteDatabase>().ReadScheduleSeed()));
 builder.Services.AddSingleton(PromoCodePair.ZenlessZoneZeroGame8);
+builder.Services.AddSingleton(PromoCodePair.PetitPlanetGame8);
 builder.Services.AddSingleton(new SqliteDatabase(config["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath, databaseKey));
 builder.Services.AddSingleton<PromoCodeStore>();
 builder.Services.AddSingleton<HourlyNotificationQueue>();
@@ -49,7 +50,8 @@ builder.Services.AddHttpClient<Game8PageClient>(client =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd("PromoCodeBot/1.0");
 });
 builder.Services.AddSingleton<Game8PageParser>();
-builder.Services.AddSingleton<ScheduledGame8Check>();
+builder.Services.AddSingleton(services =>
+    ActivatorUtilities.CreateInstance<ScheduledGame8Check>(services, PromoCodePair.ZenlessZoneZeroGame8));
 builder.Services.AddHostedService<Worker>();
 
 if ((config["Telegram:Token"] ?? config["TELEGRAM_BOT_TOKEN"]) is { } token && !string.IsNullOrWhiteSpace(token))

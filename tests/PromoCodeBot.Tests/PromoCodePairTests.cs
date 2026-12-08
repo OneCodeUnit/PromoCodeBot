@@ -13,4 +13,16 @@ public sealed class PromoCodePairTests
 
         Assert.Equal($"https://zenless.hoyoverse.com/redemption?code={escapedCode}", url.AbsoluteUri);
     }
+
+    [Fact]
+    public void PetitPlanetUsesItsOwnGame8ArticleAndRedemptionPage()
+    {
+        var pair = PromoCodePair.PetitPlanetGame8;
+
+        Assert.Equal("petit-planet-game8", pair.Id);
+        Assert.Equal("game8", pair.SourceId);
+        Assert.Equal("https://game8.co/games/Petit-Planet/archives/636577", pair.SourceUrl.AbsoluteUri);
+        Assert.Equal("https://planet.hoyoverse.com/en-us/redeem?code=PTPL1204%26test",
+            pair.GetRedemptionUrl("PTPL1204&test").AbsoluteUri);
+    }
 }

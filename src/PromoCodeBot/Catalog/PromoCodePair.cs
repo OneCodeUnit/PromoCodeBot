@@ -16,6 +16,14 @@ public sealed record PromoCodePair(
         SourceUrl: new Uri("https://game8.co/games/Zenless-Zone-Zero/archives/435683"),
         RedemptionUrlTemplate: "https://zenless.hoyoverse.com/redemption?code={code}");
 
+    public static PromoCodePair PetitPlanetGame8 { get; } = new(
+        Id: "petit-planet-game8",
+        GameName: "Petit Planet",
+        SourceId: "game8",
+        SourceName: "Game8",
+        SourceUrl: new Uri("https://game8.co/games/Petit-Planet/archives/636577"),
+        RedemptionUrlTemplate: "https://planet.hoyoverse.com/en-us/redeem?code={code}");
+
     /// <summary>Подставляет код в ссылку погашения, предварительно кодируя его для URL.</summary>
     public Uri GetRedemptionUrl(string code) =>
         new(RedemptionUrlTemplate.Replace("{code}", Uri.EscapeDataString(code), StringComparison.Ordinal));
