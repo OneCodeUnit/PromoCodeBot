@@ -75,6 +75,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: build-and-test
     if: needs.build-and-test.outputs.release-version != ''
+    concurrency:
+      group: promocodebot-ghcr-publish
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -96,11 +99,31 @@ jobs:
         run: |
           docker load --input "$RUNNER_TEMP/promocodebot-image.tar.gz"
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          tags=("$VERSION" "sha-$REVISION")
-          if [[ $VERSION != *-* ]]; then
-            tags+=("latest")
-          fi
-          for tag in "${tags[@]}"; do
+          for tag in "$VERSION" "sha-$REVISION"; do
             docker tag promocodebot:ci "$image:$tag"
             docker push "$image:$tag"
           done
+      - name: Promote the highest stable version to latest
+        if: ${{ !contains(needs.build-and-test.outputs.release-version, '-') }}
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-and-test.outputs.release-version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          published_tags=$(skopeo list-tags --retry-times 3 --authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json" "docker://$image" |
+            jq -r '.Tags[]')
+          if ! grep -Fxq -- "$VERSION" <<< "$published_tags"; then
+            printf 'Published tag %s is missing from GHCR.\n' "$VERSION" >&2
+            exit 1
+          fi
+
+          number='(0|[1-9][0-9]*)'
+          stable_pattern="^${number}[.]${number}[.]${number}$"
+          highest=$(awk -v pattern="$stable_pattern" '$0 ~ pattern' <<< "$published_tags" | LC_ALL=C sort -V | tail -n 1)
+          if [[ $highest != "$VERSION" ]]; then
+            printf 'Skipping latest promotion for %s. Highest published stable tag: %s\n' "$VERSION" "$highest"
+            exit 0
+          fi
+
+          docker tag "$image:$VERSION" "$image:latest"
+          docker push "$image:latest"
