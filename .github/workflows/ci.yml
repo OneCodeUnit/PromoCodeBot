@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
-      - run: dotnet restore
+      - run: dotnet restore -p:ContinuousIntegrationBuild=true
       - run: dotnet build -c Release --no-restore
       - run: dotnet test -c Release --no-build
       - name: Build Linux container
