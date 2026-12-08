@@ -10,6 +10,10 @@ namespace PromoCodeBot.Telegram;
 internal static class TelegramCards
 {
     private const int MessageLimit = 4096;
+    internal const int HtmlByteLimit = 32 * 1024;
+    // У каждой строки карточки не более одной ссылки. Этот предел оставляет место
+    // для заголовка, тега и кодированного текста даже на строке в 4096 символов.
+    private const int LinkByteLimit = 2048;
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
     private static readonly Dictionary<string, string> RewardEmoji = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -50,11 +54,12 @@ internal static class TelegramCards
         var cards = new List<string>();
         var buffer = new StringBuilder();
         var length = 0;
+        var htmlBytes = 0;
         foreach (var block in blocks)
         {
             var lines = block.SelectMany(line => RenderLine(line, MessageLimit)).ToArray();
             var wholeBlock = JoinLines(lines);
-            if (wholeBlock.Length <= MessageLimit)
+            if (wholeBlock.Length <= MessageLimit && wholeBlock.HtmlBytes <= HtmlByteLimit)
             {
                 Append(wholeBlock, "\n\n");
                 continue;
@@ -77,21 +82,25 @@ internal static class TelegramCards
 
         void Append(Rendered content, string separator)
         {
-            if (length > 0 && length + separator.Length + content.Length > MessageLimit)
+            if (length > 0 && (length + separator.Length + content.Length > MessageLimit ||
+                htmlBytes + separator.Length + content.HtmlBytes > HtmlByteLimit))
             {
                 cards.Add(buffer.ToString());
                 buffer.Clear();
                 length = 0;
+                htmlBytes = 0;
             }
 
             if (length > 0)
             {
                 buffer.Append(separator);
                 length += separator.Length;
+                htmlBytes += separator.Length;
             }
 
             buffer.Append(content.Html);
             length += content.Length;
+            htmlBytes += content.HtmlBytes;
         }
     }
 
@@ -101,7 +110,9 @@ internal static class TelegramCards
     {
         // План хранит обе версии каждого фрагмента, чтобы формат подписки можно было применить при отправке.
         var title = $"{pair.GameName} × {pair.SourceName} — {(kind == DeliveryKind.Welcome ? "действующие коды" : "новые коды")}";
+        var heading = $"<b>{Escape(title)}</b>";
         var limit = MessageLimit - title.Length - 2;
+        var byteLimit = HtmlByteLimit - Encoding.UTF8.GetByteCount(heading) - 2;
         if (limit < 2)
         {
             throw new InvalidDataException("Telegram delivery heading exceeds the message limit.");
@@ -110,16 +121,19 @@ internal static class TelegramCards
         var pages = new List<DeliveryFragment[]>();
         var page = new List<DeliveryFragment>();
         var length = 0;
+        var textBytes = 0;
+        var linkBytes = 0;
         foreach (var item in items)
         {
             var text = CodeBlock(pair, SubscriptionFormat.Text, item.Code, expired: false)
                 .SelectMany(line => RenderLine(line, limit)).ToArray();
             var link = CodeBlock(pair, SubscriptionFormat.Link, item.Code, expired: false)
                 .SelectMany(line => RenderLine(line, limit)).ToArray();
-            var wholeCode = JoinLines(text);
-            if (wholeCode.Length <= limit)
+            var wholeText = JoinLines(text);
+            var wholeLink = JoinLines(link);
+            if (wholeText.Length <= limit && wholeText.HtmlBytes <= byteLimit && wholeLink.HtmlBytes <= byteLimit)
             {
-                Add(item.Identity, wholeCode, JoinLines(link));
+                Add(item.Identity, wholeText, wholeLink);
                 continue;
             }
 
@@ -134,31 +148,38 @@ internal static class TelegramCards
             pages.Add(page.ToArray());
         }
 
-        return new DeliveryDraft($"<b>{Escape(title)}</b>", pages.ToArray());
+        return new DeliveryDraft(heading, pages.ToArray());
 
         void Add(DeliveryCode identity, Rendered text, Rendered link)
         {
-            if (length > 0 && length + 2 + text.Length > limit)
+            if (length > 0 && (length + 2 + text.Length > limit ||
+                textBytes + 2 + text.HtmlBytes > byteLimit || linkBytes + 2 + link.HtmlBytes > byteLimit))
             {
                 pages.Add(page.ToArray());
                 page.Clear();
                 length = 0;
+                textBytes = 0;
+                linkBytes = 0;
             }
 
             if (length > 0)
             {
                 length += 2;
+                textBytes += 2;
+                linkBytes += 2;
             }
 
             page.Add(new DeliveryFragment(identity, text.Html, link.Html));
             length += text.Length;
+            textBytes += text.HtmlBytes;
+            linkBytes += link.HtmlBytes;
         }
     }
 
     private static List<Part[]> CodeBlock(PromoCodePair pair, SubscriptionFormat format, PromoCode code, bool expired)
     {
-        var codePart = !expired && format == SubscriptionFormat.Link
-            ? new Part(code.Code, Link: pair.GetRedemptionUrl(code.Code))
+        var codePart = !expired && format == SubscriptionFormat.Link && RedemptionLink(pair, code.Code) is { } link
+            ? new Part(code.Code, Link: link)
             : new Part(code.Code, "code");
         var result = new List<Part[]> { code.Region is { Length: > 0 } region ? [codePart, new($" {region}")] : [codePart] };
         if (code.SourceDateAdded is { } dateAdded &&
@@ -182,15 +203,25 @@ internal static class TelegramCards
 
     private static bool IsRewardUrl(PromoCodePair pair, Uri? uri) =>
         uri is { IsAbsoluteUri: true, Scheme: "https", UserInfo.Length: 0, IsDefaultPort: true } &&
-        uri.IdnHost.Equals(pair.SourceUrl.IdnHost, StringComparison.OrdinalIgnoreCase);
+        uri.IdnHost.Equals(pair.SourceUrl.IdnHost, StringComparison.OrdinalIgnoreCase) && FitsLink(uri);
+
+    private static Uri? RedemptionLink(PromoCodePair pair, string code)
+    {
+        var url = code.Length <= LinkByteLimit ? pair.GetRedemptionUrl(code) : null;
+        return url is not null && FitsLink(url) ? url : null;
+    }
+
+    private static bool FitsLink(Uri uri) => uri.AbsoluteUri.Length <= LinkByteLimit &&
+        Encoding.UTF8.GetByteCount(Escape(uri.AbsoluteUri)) <= LinkByteLimit;
 
     // Saved plans can contain anchors rendered before reward hosts were restricted.
     private static readonly Regex SavedAnchor = new(
         """<a href="([^"]*)">([^<]*)</a>""", RegexOptions.NonBacktracking);
 
     /// <summary>Фильтрует ссылки в сохранённой разметке по разрешённому хосту источника или кода погашения.</summary>
-    public static string FilterSavedLinks(PromoCodePair pair, string html) =>
-        SavedAnchor.Replace(html, match =>
+    public static string FilterSavedLinks(PromoCodePair pair, string html)
+    {
+        var filtered = SavedAnchor.Replace(html, match =>
         {
             var href = WebUtility.HtmlDecode(match.Groups[1].Value);
             var label = match.Groups[2].Value;
@@ -201,8 +232,14 @@ internal static class TelegramCards
 
             var code = WebUtility.HtmlDecode(label);
             return code.Length > 0 && code.All(char.IsAsciiLetterOrDigit) &&
-                pair.GetRedemptionUrl(code).AbsoluteUri == href ? match.Value : label;
+                RedemptionLink(pair, code)?.AbsoluteUri == href ? match.Value : label;
         });
+
+        // У старых планов границы частей уже сохранены. Сохраняем их текст и прогресс,
+        // убирая разметку только у части, которая превышает лимит HTML.
+        return Encoding.UTF8.GetByteCount(filtered) <= HtmlByteLimit ? filtered :
+            Regex.Replace(SavedAnchor.Replace(filtered, "$2"), @"</?(?:b|code)>", "");
+    }
 
     private static IEnumerable<Rendered> RenderLine(Part[] line, int limit)
     {
@@ -244,5 +281,8 @@ internal static class TelegramCards
         new(string.Join("\n", lines.Select(line => line.Html)), lines.Sum(line => line.Length) + Math.Max(0, lines.Length - 1));
 
     private sealed record Part(string Text, string? Tag = null, Uri? Link = null);
-    private sealed record Rendered(string Html, int Length);
+    private sealed record Rendered(string Html, int Length)
+    {
+        public int HtmlBytes { get; } = Encoding.UTF8.GetByteCount(Html);
+    }
 }

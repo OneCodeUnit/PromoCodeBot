@@ -1070,11 +1070,48 @@ public sealed class TelegramInterfaceTests : IDisposable
         {
             var parsed = XElement.Parse($"<root>{card}</root>");
             Assert.InRange(parsed.Value.Length, 1, 4096);
+            Assert.InRange(Encoding.UTF8.GetByteCount(card), 1, TelegramCards.HtmlByteLimit);
             Assert.DoesNotContain("�", parsed.Value);
         });
         var text = string.Concat(cards.Select(card => XElement.Parse($"<root>{card}</root>").Value));
         Assert.Contains("🌈 Polychrome ×120", text);
         Assert.EndsWith(code.Note, text);
+    }
+
+    [Fact]
+    public void CardsAndDeliveryPartsKeepTheSameRewardsWithinTheHtmlByteLimit()
+    {
+        var rewardUrls = Enumerable.Range(1, 20)
+            .Select(index => new Uri($"https://game8.co/items/{index}?description={new string('a', 1800)}")).ToArray();
+        var oversizedUrl = new Uri($"https://game8.co/items/extra?description={new string('a', 3000)}");
+        var code = Code("ALPHA") with
+        {
+            Rewards = [.. rewardUrls.Select((url, index) => new PromoCodeReward($"Награда {index + 1}", 1, url, null)),
+                new PromoCodeReward("Бонус", 1, oversizedUrl, null)]
+        };
+        var cards = TelegramCards.Render("Коды", Pair, SubscriptionFormat.Link, [code]);
+        var draft = TelegramCards.Plan(Pair, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
+        var linkedParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Link))).ToArray();
+        var textParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Text))).ToArray();
+        var expectedLinks = new[] { Pair.GetRedemptionUrl(code.Code) }.Concat(rewardUrls).Select(url => url.AbsoluteUri);
+
+        Assert.True(cards.Count > 1);
+        Assert.True(draft.Parts.Length > 1);
+        Assert.Equal(expectedLinks, Links(cards));
+        Assert.Equal(expectedLinks, Links(linkedParts));
+        Assert.Equal(rewardUrls.Select(url => url.AbsoluteUri), Links(textParts));
+        Assert.Contains("Бонус", string.Concat(linkedParts));
+        Assert.All(cards.Concat(linkedParts).Concat(textParts),
+            html => Assert.InRange(Encoding.UTF8.GetByteCount(html), 1, TelegramCards.HtmlByteLimit));
+
+        var legacyHtml = "<b>Коды</b>\n" + string.Join("\n", rewardUrls.Select(url => $"<a href=\"{url.AbsoluteUri}\">Награда</a>"));
+        var restored = TelegramCards.FilterSavedLinks(Pair, legacyHtml);
+        Assert.InRange(Encoding.UTF8.GetByteCount(restored), 1, TelegramCards.HtmlByteLimit);
+        Assert.Equal("Коды\n" + string.Join("\n", Enumerable.Repeat("Награда", rewardUrls.Length)), restored);
+
+        static IEnumerable<string?> Links(IEnumerable<string> parts) => parts
+            .SelectMany(part => XElement.Parse($"<root>{part}</root>").Elements("a"))
+            .Select(anchor => anchor.Attribute("href")?.Value);
     }
 
     [Fact]
