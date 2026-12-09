@@ -90,17 +90,24 @@ public sealed class TelegramInterfaceTests : IDisposable
         };
         Assert.True(store.ApplySnapshot(other.Id, FirstDay, 1, new PromoCodeSnapshot([sourceCode], null)));
 
+        foreach (var (label, action) in new[] { ("Новые", "new"), ("Подписаться", "subscribe"), ("Все коды", "codes") })
+        {
+            await Callback("menu", handler: handler);
+            await Callback(ButtonData(api.Last("editMessageText"), label), handler: handler);
+            var selection = api.Last("editMessageText");
+            Assert.Equal<string?>(
+                [$"pair:{action}:{Pair.Id}", $"pair:{action}:{PetitPlanet.Id}", $"pair:{action}:{other.Id}", "menu"],
+                Buttons(selection).AsEnumerable());
+            await Callback(ButtonData(selection, "Zenless Zone Zero × Second source"), handler: handler);
+            Assert.Contains("Second source", Text(api.Last("editMessageText")));
+            await Callback($"game:{action}:{Pair.Id}", handler: handler);
+            Assert.Equal(Buttons(selection), Buttons(api.Last("editMessageText")));
+        }
+
         foreach (var (source, format) in new[] { (Pair, "Текст"), (other, "Ссылка") })
         {
             await Callback("subscribe", handler: handler);
-            var games = api.Last("editMessageText");
-            Assert.DoesNotContain($"game:subscribe:{other.Id}", Buttons(games));
-            await Callback(ButtonData(games, Pair.GameName), handler: handler);
-            var sources = api.Last("editMessageText");
-            Assert.Contains($"pair:subscribe:{Pair.Id}", Buttons(sources));
-            Assert.Contains($"pair:subscribe:{other.Id}", Buttons(sources));
-            Assert.DoesNotContain($"pair:subscribe:{PetitPlanet.Id}", Buttons(sources));
-            await Callback(ButtonData(sources, source.SourceName), handler: handler);
+            await Callback(ButtonData(api.Last("editMessageText"), $"{source.GameName} × {source.SourceName}"), handler: handler);
             await Callback(ButtonData(api.Last("editMessageText"), format), handler: handler);
             await Callback(ButtonData(api.Last("editMessageText"), "Подтвердить"), handler: handler);
         }
@@ -132,10 +139,9 @@ public sealed class TelegramInterfaceTests : IDisposable
         foreach (var (pair, format) in new[] { (Pair, "Текст"), (PetitPlanet, "Ссылка") })
         {
             await Command("/subscribe");
-            Assert.Contains($"game:subscribe:{Pair.Id}", Buttons(api.Last("sendMessage")));
-            Assert.Contains($"game:subscribe:{PetitPlanet.Id}", Buttons(api.Last("sendMessage")));
-            await Callback(ButtonData(api.Last("sendMessage"), pair.GameName));
-            await Callback(ButtonData(api.Last("editMessageText"), "Game8"));
+            Assert.Contains($"pair:subscribe:{Pair.Id}", Buttons(api.Last("sendMessage")));
+            Assert.Contains($"pair:subscribe:{PetitPlanet.Id}", Buttons(api.Last("sendMessage")));
+            await Callback(ButtonData(api.Last("sendMessage"), $"{pair.GameName} × {pair.SourceName}"));
             await Callback(ButtonData(api.Last("editMessageText"), format));
             await Callback(ButtonData(api.Last("editMessageText"), "Подтвердить"));
         }
@@ -169,8 +175,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         foreach (var command in new[] { "codes", "new" })
         {
             await Command($"/{command}");
-            await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet"));
-            await Callback(ButtonData(api.Last("editMessageText"), "Game8"));
+            await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet × Game8"));
             var card = api.Last("editMessageText");
             Assert.Contains("Petit Planet", Text(card));
             Assert.Contains("<code>PLANET</code>", Text(card));
@@ -306,8 +311,7 @@ public sealed class TelegramInterfaceTests : IDisposable
 
             var reopenedHandler = restarted.Services.GetRequiredService<TelegramUpdateHandler>();
             await UseButtonAsync(reopenedHandler, Owner, "new");
-            await UseButtonAsync(reopenedHandler, Owner, ButtonData(api.Last("editMessageText"), "Petit Planet"));
-            await UseButtonAsync(reopenedHandler, Owner, ButtonData(api.Last("editMessageText"), "Game8"));
+            await UseButtonAsync(reopenedHandler, Owner, ButtonData(api.Last("editMessageText"), "Petit Planet × Game8"));
             var card = Text(api.Last("editMessageText"));
             Assert.Contains(newCode, card);
             Assert.Contains(DatedLine("9 декабря"), card);
@@ -404,10 +408,8 @@ public sealed class TelegramInterfaceTests : IDisposable
         await Command("/start");
         Assert.Contains("subscribe", Buttons(api.Last("sendMessage")));
         await Command("/subscribe");
-        Assert.Contains($"game:subscribe:{Pair.Id}", Buttons(api.Last("sendMessage")));
-        await Callback($"game:subscribe:{Pair.Id}");
-        Assert.Contains($"pair:subscribe:{Pair.Id}", Buttons(api.Last("editMessageText")));
-        await Callback($"pair:subscribe:{Pair.Id}");
+        Assert.Equal($"pair:subscribe:{Pair.Id}", ButtonData(api.Last("sendMessage"), "Zenless Zone Zero × Game8"));
+        await Callback(ButtonData(api.Last("sendMessage"), "Zenless Zone Zero × Game8"));
         Assert.Contains($"signup:{Pair.Id}:link", Buttons(api.Last("editMessageText")));
         await Callback($"signup:{Pair.Id}:link");
         Assert.Contains("Zenless Zone Zero × Game8", WebUtility.HtmlDecode(Text(api.Last("editMessageText"))));
@@ -428,7 +430,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Contains("уже оформлена", Text(api.Last("editMessageText")));
         Assert.Equal(sends, api.Count("sendMessage"));
         Assert.Equal(subscription, Assert.Single(store.GetSubscriptions(Owner)));
-        Assert.Equal(5, api.Count("answerCallbackQuery"));
+        Assert.Equal(4, api.Count("answerCallbackQuery"));
     }
 
     [Theory]
@@ -445,17 +447,15 @@ public sealed class TelegramInterfaceTests : IDisposable
             await Callback(ButtonData(api.Last("sendMessage"), "Подписаться"));
         }
 
-        await Callback($"game:{action}:{Pair.Id}");
         await Callback($"pair:{action}:{Pair.Id}");
         var pick = ButtonData(api.Last("editMessageText"), "Ссылка");
         await Callback(pick);
         Assert.Equal($"pair:{action}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Назад"));
         await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
-        Assert.Equal($"game:{action}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Назад"));
-        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
         Assert.Equal(action, ButtonData(api.Last("editMessageText"), "Назад"));
         await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
         Assert.Equal(parent, ButtonData(api.Last("editMessageText"), "Назад"));
+        Assert.Equal($"pair:{action}:{PetitPlanet.Id}", ButtonData(api.Last("editMessageText"), "Petit Planet × Game8"));
 
         await Callback($"pair:{action}:{Pair.Id}");
         await Callback(pick);
@@ -611,10 +611,8 @@ public sealed class TelegramInterfaceTests : IDisposable
         await Command("/codes@AnotherBot");
         Assert.Empty(api.Calls);
         await Command("/codes@PromoTestBot");
-        Assert.Contains($"game:codes:{Pair.Id}", Buttons(api.Last("sendMessage")));
-        await Callback($"game:codes:{Pair.Id}");
-        Assert.Contains($"pair:codes:{Pair.Id}", Buttons(api.Last("editMessageText")));
-        await Callback($"pair:codes:{Pair.Id}");
+        Assert.Equal($"pair:codes:{Pair.Id}", ButtonData(api.Last("sendMessage"), "Zenless Zone Zero × Game8"));
+        await Callback(ButtonData(api.Last("sendMessage"), "Zenless Zone Zero × Game8"));
         var html = Text(api.Last("editMessageText"));
 
         Assert.Contains("<code>ALPHA</code> (Asia &lt;Server&gt;)", html);
@@ -636,7 +634,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     public async Task ManualCatalogDistinguishesWaitingFromAnEmptySuccessfulCheck(string command, string emptyMessage)
     {
         var backLabel = command == "codes" ? "В главное меню" : "Назад";
-        var back = command == "codes" ? "menu" : $"game:{command}:{Pair.Id}";
+        var back = command == "codes" ? "menu" : command;
         await OpenCatalogAsync();
         var waiting = api.Last("editMessageText");
         Assert.Contains("Жду первой проверки источника.", Text(waiting));
@@ -656,14 +654,14 @@ public sealed class TelegramInterfaceTests : IDisposable
         }
         else
         {
-            Assert.Equal($"pair:{command}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Game8"));
+            Assert.Equal($"pair:{command}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Zenless Zone Zero × Game8"));
+            Assert.Equal($"pair:{command}:{PetitPlanet.Id}", ButtonData(api.Last("editMessageText"), "Petit Planet × Game8"));
         }
 
         async Task OpenCatalogAsync()
         {
             await Command($"/{command}");
-            await Callback(ButtonData(api.Last("sendMessage"), Pair.GameName));
-            await Callback(ButtonData(api.Last("editMessageText"), "Game8"));
+            await Callback(ButtonData(api.Last("sendMessage"), "Zenless Zone Zero × Game8"));
         }
     }
 
@@ -681,14 +679,13 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([stream], null)));
 
         await Command("/new");
-        await Callback(ButtonData(api.Last("sendMessage"), "Zenless Zone Zero"));
-        await Callback(ButtonData(api.Last("editMessageText"), "Game8"));
+        await Callback(ButtonData(api.Last("sendMessage"), "Zenless Zone Zero × Game8"));
         var card = api.Last("editMessageText");
         var text = Text(card);
         Assert.Contains("Подборка от 07.12.2026 12:00 Europe/Moscow утратила актуальность", text);
         Assert.DoesNotContain("ALPHA", text);
         Assert.DoesNotContain("STREAM", text);
-        Assert.Equal($"game:new:{Pair.Id}", ButtonData(card, "Назад"));
+        Assert.Equal("new", ButtonData(card, "Назад"));
     }
 
     [Fact]
@@ -785,7 +782,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     public async Task CatalogPagesKeepNavigationAndCanBeRetriedAfterAFailedEdit(string action)
     {
         var backLabel = action == "codes" ? "В главное меню" : "Назад";
-        var back = action == "codes" ? "menu" : $"game:{action}:{Pair.Id}";
+        var back = action == "codes" ? "menu" : action;
         Apply(Code("ALPHA") with { Note = new string('a', 2800) },
             Code("BETA") with { Note = new string('b', 2800) },
             Code("GAMMA") with { Note = new string('c', 2800) });
