@@ -15,15 +15,34 @@ internal static class TelegramCards
     // для заголовка, тега и кодированного текста даже на строке в 4096 символов.
     private const int LinkByteLimit = 2048;
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
-    private static readonly Dictionary<string, string> RewardEmoji = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, (string Name, string Emoji)> ZzzRewards = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Polychrome"] = "🌈",
-        ["Denny"] = "🪙",
-        ["Official Investigator Log"] = "📘",
-        ["Senior Investigator Log"] = "📘",
-        ["W-Engine Energy Module"] = "🔋",
-        ["W-Engine Power Supply"] = "🔋",
-        ["Bangboo Algorithm Module"] = "🤖"
+        ["Polychrome"] = ("Полихромы", "🌈"),
+        ["Denny"] = ("Денни", "🪙"),
+        ["Official Investigator Log"] = ("Журнал специалиста", "📘"),
+        ["Senior Investigator Log"] = ("Журнал эксперта", "📕"),
+        ["W-Engine Energy Module"] = ("Энергомодуль амплификатора", "🔋"),
+        ["W-Engine Power Supply"] = ("Источник питания амплификатора", "🔌"),
+        ["Concentrated Cooling Fluid"] = ("Концентрированный хладагент", "🧊"),
+        ["Energy Transfer Fluid"] = ("Жидкий проводник", "💧"),
+        ["Bangboo System Widget"] = ("Виджет системы банбу", "🤖"),
+        ["Bangboo Algorithm Module"] = ("Алгоритмический модуль банбу", "💾"),
+        ["Ether Plating Agent"] = ("Эфирное покрытие", "✨"),
+        ["Crystallized Plating Agent"] = ("Кристаллическое покрытие", "💎")
+    };
+    private static readonly Dictionary<string, (string Name, string Emoji)> PetitPlanetRewards = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Quartz"] = ("Кварц", "💎"),
+        ["Dough"] = ("Монетка", "🪙"),
+        ["Broken Seashell"] = ("Ракушка", "🐚"),
+        ["Broken Wood"] = ("Щепка", "🪓"),
+        ["Stone"] = ("Камень", "🪨"),
+        ["Iron Ore"] = ("Железная жеода", "⛏️"),
+        ["Raw Timber"] = ("Бревно", "🪵"),
+        ["Flamewood"] = ("Огнедерево", "🔥"),
+        ["Sea Whistle"] = ("Морской рожок", "📯"),
+        ["Lucasprout"] = ("Росток Луки", "🌱"),
+        ["Curio Sea Whistle"] = ("Чудесный морской рожок", "🎺")
     };
 
     /// <summary>Формирует HTML-карточки каталога и разбивает их по ограничению Telegram на длину сообщения.</summary>
@@ -188,17 +207,33 @@ internal static class TelegramCards
             result.Add([new($"Добавлен на {pair.SourceName} {date.ToString("d MMMM", Russian)}")]);
         }
 
-        result.AddRange(code.Rewards.Select(reward => new Part[]
+        var rewardLabels = GetRewardLabels(pair);
+        var isZzz = IsZzz(pair);
+        foreach (var reward in code.Rewards)
         {
-            new($"{RewardEmoji.GetValueOrDefault(reward.Name, "🎁")} "),
-            new(reward.DisplayText, Link: IsRewardUrl(pair, reward.Url) ? reward.Url : null)
-        }));
+            var (name, emoji) = rewardLabels is not null && rewardLabels.TryGetValue(reward.Name, out var localized)
+                ? localized : (reward.Name, "🎁");
+            var linkToReward = !isZzz && IsRewardUrl(pair, reward.Url) ? reward.Url : null;
+            result.Add([new($"{emoji} "), new((reward with { Name = name }).DisplayText, Link: linkToReward)]);
+        }
         if (!string.IsNullOrWhiteSpace(code.Note))
         {
             result.Add([new(code.Note)]);
         }
 
         return result;
+    }
+
+    private static bool IsZzz(PromoCodePair pair) => pair.GameName == PromoCodePair.ZenlessZoneZeroGame8.GameName;
+
+    private static Dictionary<string, (string Name, string Emoji)>? GetRewardLabels(PromoCodePair pair)
+    {
+        if (IsZzz(pair))
+        {
+            return ZzzRewards;
+        }
+
+        return pair.GameName == PromoCodePair.PetitPlanetGame8.GameName ? PetitPlanetRewards : null;
     }
 
     private static bool IsRewardUrl(PromoCodePair pair, Uri? uri) =>
@@ -217,15 +252,23 @@ internal static class TelegramCards
     // Saved plans can contain anchors rendered before reward hosts were restricted.
     private static readonly Regex SavedAnchor = new(
         """<a href="([^"]*)">([^<]*)</a>""", RegexOptions.NonBacktracking);
+    private static readonly Regex SavedFormatting = new(@"</?(?:b|code)>", RegexOptions.NonBacktracking);
+    // У старых карточек английская строка награды начинается с одного из этих эмодзи.
+    private static readonly Regex SavedReward = new(
+        $"^(?:{string.Join("|", new[] { "🌈", "🪙", "📘", "🔋", "🤖", "🎁" }.Select(Escape))}) " +
+        "(?<open><a href=\"[^\"]*\">)?(?<name>[A-Za-z -]+)" +
+        $"(?<quantity>{Escape(" ×")}[0-9,]+)(?<close></a>)?$",
+        RegexOptions.Multiline | RegexOptions.NonBacktracking);
 
-    /// <summary>Фильтрует ссылки в сохранённой разметке по разрешённому хосту источника или кода погашения.</summary>
-    public static string FilterSavedLinks(PromoCodePair pair, string html)
+    /// <summary>Применяет правила отображения к сохранённым частям рассылки.</summary>
+    public static string PrepareSavedHtml(PromoCodePair pair, string html)
     {
+        var isZzz = IsZzz(pair);
         var filtered = SavedAnchor.Replace(html, match =>
         {
             var href = WebUtility.HtmlDecode(match.Groups[1].Value);
             var label = match.Groups[2].Value;
-            if (Uri.TryCreate(href, UriKind.Absolute, out var url) && IsRewardUrl(pair, url))
+            if (!isZzz && Uri.TryCreate(href, UriKind.Absolute, out var url) && IsRewardUrl(pair, url))
             {
                 return match.Value;
             }
@@ -235,10 +278,24 @@ internal static class TelegramCards
                 RedemptionLink(pair, code)?.AbsoluteUri == href ? match.Value : label;
         });
 
+        var rewardLabels = GetRewardLabels(pair);
+        if (rewardLabels is not null)
+        {
+            var localized = SavedReward.Replace(filtered, match =>
+                rewardLabels.TryGetValue(match.Groups["name"].Value, out var reward)
+                    ? $"{Escape(reward.Emoji)} {match.Groups["open"].Value}{Escape(reward.Name)}{match.Groups["quantity"].Value}{match.Groups["close"].Value}"
+                    : match.Value);
+            if (localized != filtered && Encoding.UTF8.GetByteCount(localized) <= HtmlByteLimit &&
+                WebUtility.HtmlDecode(SavedFormatting.Replace(SavedAnchor.Replace(localized, "$2"), "")).Length <= MessageLimit)
+            {
+                return localized;
+            }
+        }
+
         // У старых планов границы частей уже сохранены. Сохраняем их текст и прогресс,
         // убирая разметку только у части, которая превышает лимит HTML.
         return Encoding.UTF8.GetByteCount(filtered) <= HtmlByteLimit ? filtered :
-            Regex.Replace(SavedAnchor.Replace(filtered, "$2"), @"</?(?:b|code)>", "");
+            SavedFormatting.Replace(SavedAnchor.Replace(filtered, "$2"), "");
     }
 
     private static IEnumerable<Rendered> RenderLine(Part[] line, int limit)

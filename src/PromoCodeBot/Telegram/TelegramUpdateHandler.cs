@@ -129,7 +129,7 @@ internal sealed class TelegramUpdateHandler(
             FormatKeyboard($"{(action == "subscribe-list" ? "signup-list" : "signup")}:{pair.Id}", $"game:{action}:{pair.Id}"));
 
     private Task ShowConfirmationAsync(ChatTarget target, PromoCodePair pair, SubscriptionFormat format, string action) =>
-        messages.MenuAsync(target, $"Подписаться на <b>{PairName(pair)}</b>?\nФормат — {FormatLabel(format)}.",
+        messages.MenuAsync(target, $"Подписаться на <b>{PairName(pair)}</b>?\n({FormatLabel(format)}).",
             WithBack($"pair:{action}:{pair.Id}",
                 [Button("Подтвердить", $"confirm:{pair.Id}:{FormatId(format)}"),
                  Button("Отмена", action == "subscribe-list" ? "subscriptions" : "menu")]));
@@ -168,7 +168,7 @@ internal sealed class TelegramUpdateHandler(
             var id = FormattableString.Invariant($"{pair.Id}:{subscription.Id}");
             rows.Add(removeOnly
                 ? [Button($"{pair.GameName} × {pair.SourceName}", $"delete-list:{id}")]
-                : [Button($"Формат · {pair.GameName} × {pair.SourceName}", $"format:{id}"), Button("Отписаться", $"delete:{id}")]);
+                : [Button($"{pair.GameName} × {pair.SourceName}", $"format:{id}"), Button("Отписаться", $"delete:{id}")]);
         }
 
         if (removeOnly)
@@ -182,7 +182,7 @@ internal sealed class TelegramUpdateHandler(
 
         var header = subscriptions.Length == 0 ? "Активных подписок пока нет." :
             removeOnly ? "Выберите подписку для отмены." : "<b>Мои подписки</b>";
-        var lines = subscriptions.Select(subscription => $"{PairName(pairs[subscription.PairId])} — {FormatLabel(subscription.Format)}");
+        var lines = subscriptions.Select(subscription => $"{PairName(pairs[subscription.PairId])} ({FormatLabel(subscription.Format)})");
         return messages.MenuAsync(target, string.Join("\n", lines.Prepend(header)), WithBack("menu", rows.ToArray()));
     }
 
@@ -233,7 +233,7 @@ internal sealed class TelegramUpdateHandler(
             .Chunk(4).ToList();
         rows.Add([Button(current is null ? "✓ Сразу" : "Сразу", $"hour:now{suffix}"), Button("Назад", back)]);
         return messages.MenuAsync(target,
-            $"Выберите час для всех подписок ({TelegramCards.Escape(timeZone.Id)}).", new InlineKeyboardMarkup(rows));
+            $"Выберите время отправки уведомлений ({TelegramCards.Escape(timeZone.Id)}).", new InlineKeyboardMarkup(rows));
     }
 
     private Task SetNotificationHourAsync(ChatTarget target, int? hour, string back)
@@ -254,23 +254,24 @@ internal sealed class TelegramUpdateHandler(
         var format = store.GetSubscriptions(target.Id).FirstOrDefault(subscription => subscription.PairId == pair.Id)?.Format
             ?? SubscriptionFormat.Text;
         var name = $"{pair.GameName} × {pair.SourceName}";
+        var backButton = action == "codes" ? Button("В главное меню", "menu") : Button("Назад", back);
         if (action == "codes")
         {
             var catalog = store.GetCatalog(pair.Id);
             if (catalog.LastSuccessfulAt is not { } checkedAt)
             {
-                return ShowWaitingAsync(target, pair, back);
+                return ShowWaitingAsync(target, pair, backButton);
             }
 
             var heading = $"{name} — все коды\nПоследняя успешная проверка {LocalDate(checkedAt)}";
-            return ShowCatalogPageAsync(target, pair, action, back, page, TelegramCards.Render(heading, pair, format,
+            return ShowCatalogPageAsync(target, pair, action, backButton, page, TelegramCards.Render(heading, pair, format,
                 catalog.ActiveCodes, catalog.ExpiredLivestreamCodes, catalog.AlternativeCodesNote));
         }
 
         var (lastSuccessfulAt, batch) = store.GetNewCodes(pair.Id);
         if (lastSuccessfulAt is not { } checkedAtForBatch)
         {
-            return ShowWaitingAsync(target, pair, back);
+            return ShowWaitingAsync(target, pair, backButton);
         }
 
         var checkDate = LocalDate(checkedAtForBatch);
@@ -278,19 +279,19 @@ internal sealed class TelegramUpdateHandler(
         {
             return messages.MenuAsync(target,
                 $"<b>{PairName(pair)}</b>\nНовых подборок пока нет.\nПоследняя успешная проверка {TelegramCards.Escape(checkDate)}",
-                WithBack(back));
+                Keyboard([backButton]));
         }
 
         var detected = LocalDate(batch.DetectedAt);
         return batch.ActiveCodes.Count == 0
             ? messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nПодборка от {TelegramCards.Escape(detected)} утратила актуальность.\n" +
-                $"Последняя успешная проверка {TelegramCards.Escape(checkDate)}", WithBack(back))
-            : ShowCatalogPageAsync(target, pair, action, back, page, TelegramCards.Render(
-                $"{name} — подборка от {detected}\nПоследняя успешная проверка {checkDate}", pair, format, batch.ActiveCodes));
+                $"Последняя успешная проверка {TelegramCards.Escape(checkDate)}", Keyboard([backButton]))
+            : ShowCatalogPageAsync(target, pair, action, backButton, page, TelegramCards.Render(
+                $"{name} - состав базы от {detected}\nПоследняя успешная проверка {checkDate}", pair, format, batch.ActiveCodes));
     }
 
     private Task ShowCatalogPageAsync(
-        ChatTarget target, PromoCodePair pair, string action, string back, int requestedPage, IReadOnlyList<string> cards)
+        ChatTarget target, PromoCodePair pair, string action, InlineKeyboardButton back, int requestedPage, IReadOnlyList<string> cards)
     {
         var page = Math.Min(requestedPage, cards.Count - 1);
         var navigation = new List<InlineKeyboardButton>(2);
@@ -304,15 +305,15 @@ internal sealed class TelegramUpdateHandler(
             navigation.Add(PageButton($"{page + 2}/{cards.Count} →", page + 1));
         }
 
-        var keyboard = navigation.Count == 0 ? WithBack(back) : WithBack(back, navigation.ToArray());
+        var keyboard = navigation.Count == 0 ? Keyboard([back]) : Keyboard(navigation.ToArray(), [back]);
         return messages.ShowCatalogCardAsync(target, pair.Id, action, cards[page], page, cards.Count, keyboard);
 
         InlineKeyboardButton PageButton(string label, int index) => Button(label,
-            FormattableString.Invariant($"card:{action}:{pair.Id}:{index}{(back == "menu" ? ":menu" : "")}"));
+            FormattableString.Invariant($"card:{action}:{pair.Id}:{index}{(action == "new" && back.CallbackData == "menu" ? ":menu" : "")}"));
     }
 
-    private Task ShowWaitingAsync(ChatTarget target, PromoCodePair pair, string back) =>
-        messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nДанные ещё не получены. Жду первой проверки источника.", WithBack(back));
+    private Task ShowWaitingAsync(ChatTarget target, PromoCodePair pair, InlineKeyboardButton back) =>
+        messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nДанные ещё не получены. Жду первой проверки источника.", Keyboard([back]));
 
     private Task ShowStaleButtonAsync(ChatTarget target) =>
         messages.MenuAsync(target, "Эта кнопка больше недоступна.", WithBack("menu"));

@@ -67,7 +67,27 @@ public sealed class TelegramInterfaceTests : IDisposable
         var messages = new TelegramMessages(bot);
         var handler = new TelegramUpdateHandler(bot, messages, store, pairs, Moscow);
         Apply(Code("SAME"));
-        var sourceCode = Code("SAME") with { SourceDateAdded = "12-08", Rewards = [new("Polychrome", 10, null, null)] };
+        (string Name, string Label)[] rewards =
+        [
+            ("Polychrome", "🌈 Полихромы"),
+            ("Denny", "🪙 Денни"),
+            ("Official Investigator Log", "📘 Журнал специалиста"),
+            ("Senior Investigator Log", "📕 Журнал эксперта"),
+            ("W-Engine Energy Module", "🔋 Энергомодуль амплификатора"),
+            ("W-Engine Power Supply", "🔌 Источник питания амплификатора"),
+            ("Concentrated Cooling Fluid", "🧊 Концентрированный хладагент"),
+            ("Energy Transfer Fluid", "💧 Жидкий проводник"),
+            ("Bangboo System Widget", "🤖 Виджет системы банбу"),
+            ("Bangboo Algorithm Module", "💾 Алгоритмический модуль банбу"),
+            ("Ether Plating Agent", "✨ Эфирное покрытие"),
+            ("Crystallized Plating Agent", "💎 Кристаллическое покрытие")
+        ];
+        var rewardUrl = new Uri(other.SourceUrl, "/reward");
+        var sourceCode = Code("SAME") with
+        {
+            SourceDateAdded = "12-08",
+            Rewards = rewards.Select(reward => new PromoCodeReward(reward.Name, 10, rewardUrl, null)).ToArray()
+        };
         Assert.True(store.ApplySnapshot(other.Id, FirstDay, 1, new PromoCodeSnapshot([sourceCode], null)));
 
         foreach (var (source, format) in new[] { (Pair, "Текст"), (other, "Ссылка") })
@@ -94,9 +114,10 @@ public sealed class TelegramInterfaceTests : IDisposable
         var game8 = Assert.Single(welcomes, card => card.Contains("Game8", StringComparison.Ordinal));
         var second = Assert.Single(welcomes, card => card.Contains("Second source", StringComparison.Ordinal));
         Assert.Contains("<code>SAME</code>", game8);
-        Assert.Contains("Polychrome ×120", WebUtility.HtmlDecode(game8));
-        Assert.Contains($"href=\"{other.GetRedemptionUrl("SAME")}\"", second);
-        Assert.Contains("Polychrome ×10", WebUtility.HtmlDecode(second));
+        Assert.Contains("🌈 Полихромы ×120", WebUtility.HtmlDecode(game8));
+        var markup = XElement.Parse($"<root>{second}</root>");
+        Assert.Equal(other.GetRedemptionUrl("SAME").AbsoluteUri, Assert.Single(markup.Elements("a")).Attribute("href")?.Value);
+        Assert.All(rewards, reward => Assert.Contains($"{reward.Label} ×10", markup.Value));
         Assert.Contains("\nДобавлен на Second source 8 декабря\n", second);
     }
 
@@ -127,7 +148,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal(3, welcomes.Length);
         var planetWelcome = Assert.Single(welcomes, call => Text(call).Contains("Petit Planet"));
         Assert.Equal(Owner, ChatId(planetWelcome));
-        Assert.Contains("https://planet.hoyoverse.com/en-us/redeem?code=PLANET", Text(planetWelcome));
+        Assert.Contains("https://planet.hoyoverse.com/ru-ru/redeem?code=PLANET", Text(planetWelcome));
         Assert.Contains(DatedLine("8 декабря"), Text(planetWelcome));
         var zzzWelcomes = welcomes.Where(call => Text(call).Contains("Zenless Zone Zero")).ToArray();
         Assert.Equal(new[] { Owner, Other }, zzzWelcomes.Select(ChatId).Order());
@@ -141,7 +162,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         var subscriptions = api.Last("sendMessage");
         Assert.Contains("Zenless Zone Zero", Text(subscriptions));
         Assert.Contains("Petit Planet", Text(subscriptions));
-        var formatButton = ButtonData(subscriptions, "Формат · Petit Planet × Game8");
+        var formatButton = ButtonData(subscriptions, "Petit Planet × Game8");
         await Callback(formatButton);
         await Callback(ButtonData(api.Last("editMessageText"), "Текст"));
 
@@ -218,13 +239,29 @@ public sealed class TelegramInterfaceTests : IDisposable
 
                 await work.RunDueChecksAsync(token);
                 Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl], requested);
-                Assert.Equal(14, catalog.GetCatalog(PetitPlanet.Id).ActiveCodes.Count);
+                var planetCodes = catalog.GetCatalog(PetitPlanet.Id).ActiveCodes;
+                Assert.Equal(14, planetCodes.Count);
                 Assert.Equal(7, catalog.GetCatalog(Pair.Id).ActiveCodes.Count);
                 await UseButtonAsync(handler, Owner, $"confirm:{Pair.Id}:text");
                 await UseButtonAsync(handler, Owner, $"confirm:{PetitPlanet.Id}:link");
                 await UseButtonAsync(handler, Other, $"confirm:{Pair.Id}:text");
                 await DrainDeliveriesAsync(delivery, token);
                 Assert.Equal(3, api.Count("sendMessage"));
+                var planetWelcome = Assert.Single(api.Calls, call => call.Method == "sendMessage" && Text(call).Contains("Petit Planet"));
+                var welcomeText = WebUtility.HtmlDecode(Text(planetWelcome));
+                var secondSource = PetitPlanet with { Id = "petit-planet-source2", SourceId = "source2", SourceName = "Second source" };
+                var secondSourceCards = TelegramCards.Render(secondSource.SourceName, secondSource, SubscriptionFormat.Text, planetCodes);
+                var secondSourceText = WebUtility.HtmlDecode(string.Join("\n", secondSourceCards));
+                string[] rewardLabels =
+                [
+                    "💎 Кварц", "🪙 Монетка", "🐚 Ракушка", "🪓 Щепка", "🪨 Камень", "⛏️ Железная жеода",
+                    "🪵 Бревно", "🔥 Огнедерево", "📯 Морской рожок", "🌱 Росток Луки", "🎺 Чудесный морской рожок"
+                ];
+                Assert.All(rewardLabels, label =>
+                {
+                    Assert.Contains($"{label} ×", welcomeText);
+                    Assert.Contains($"{label} ×", secondSourceText);
+                });
 
                 clock.Now = clock.Now.AddDays(1);
                 pages[PetitPlanet.SourceUrl] = planetHtml.Insert(planetHtml.IndexOf("</table>", StringComparison.Ordinal), newRow);
@@ -234,7 +271,8 @@ public sealed class TelegramInterfaceTests : IDisposable
                 var notice = Assert.Single(api.Calls.Where(call => call.Method == "sendMessage").Skip(3));
                 Assert.Equal(Owner, ChatId(notice));
                 Assert.Contains("Petit Planet × Game8 — новые коды", WebUtility.HtmlDecode(Text(notice)));
-                Assert.Contains($"https://planet.hoyoverse.com/en-us/redeem?code={newCode}", Text(notice));
+                Assert.Contains("💎 Кварц ×3", WebUtility.HtmlDecode(Text(notice)));
+                Assert.Contains($"https://planet.hoyoverse.com/ru-ru/redeem?code={newCode}", Text(notice));
                 Assert.Contains(DatedLine("9 декабря"), Text(notice));
                 Assert.DoesNotContain("PTPL1204LIFE3", Text(notice));
                 var batch = Assert.IsType<BatchView>(catalog.GetLatestBatch(PetitPlanet.Id));
@@ -580,16 +618,16 @@ public sealed class TelegramInterfaceTests : IDisposable
         var html = Text(api.Last("editMessageText"));
 
         Assert.Contains("<code>ALPHA</code> (Asia &lt;Server&gt;)", html);
-        Assert.Contains("https://game8.co/item?x=1&amp;y=2", html);
-        Assert.Contains("🎁 <a href=\"https://game8.co/item?x=1&y=2\">Energy & Power ×2</a>", WebUtility.HtmlDecode(html));
+        Assert.DoesNotContain("https://game8.co/item", html);
+        Assert.Contains("🎁 Energy & Power ×2", WebUtility.HtmlDecode(html));
         Assert.Contains("<b>Истекли</b>\n<code>EXPIRED</code>", html);
         Assert.Contains("Game8 says &lt;expired&gt;.", html);
         Assert.DoesNotContain("redemption?code=", html);
         Assert.Contains("07.12.2026 12:00", html);
         Assert.Equal(0, api.Count("sendPhoto"));
-        Assert.Equal($"game:codes:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Назад"));
-        await Callback(ButtonData(api.Last("editMessageText"), "Назад"));
-        Assert.Contains($"pair:codes:{Pair.Id}", Buttons(api.Last("editMessageText")));
+        Assert.Equal("menu", ButtonData(api.Last("editMessageText"), "В главное меню"));
+        await Callback(ButtonData(api.Last("editMessageText"), "В главное меню"));
+        Assert.Equal("codes", ButtonData(api.Last("editMessageText"), "Все коды"));
     }
 
     [Theory]
@@ -597,10 +635,12 @@ public sealed class TelegramInterfaceTests : IDisposable
     [InlineData("new", "Новых подборок пока нет.")]
     public async Task ManualCatalogDistinguishesWaitingFromAnEmptySuccessfulCheck(string command, string emptyMessage)
     {
+        var backLabel = command == "codes" ? "В главное меню" : "Назад";
+        var back = command == "codes" ? "menu" : $"game:{command}:{Pair.Id}";
         await OpenCatalogAsync();
         var waiting = api.Last("editMessageText");
         Assert.Contains("Жду первой проверки источника.", Text(waiting));
-        Assert.Equal($"game:{command}:{Pair.Id}", ButtonData(waiting, "Назад"));
+        Assert.Equal(back, ButtonData(waiting, backLabel));
 
         Apply();
         await OpenCatalogAsync();
@@ -608,9 +648,16 @@ public sealed class TelegramInterfaceTests : IDisposable
         var empty = api.Last("editMessageText");
         Assert.Contains(emptyMessage, Text(empty));
         Assert.Contains("Последняя успешная проверка", Text(empty));
-        Assert.Equal($"game:{command}:{Pair.Id}", ButtonData(empty, "Назад"));
-        await Callback(ButtonData(empty, "Назад"));
-        Assert.Equal($"pair:{command}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Game8"));
+        Assert.Equal(back, ButtonData(empty, backLabel));
+        await Callback(ButtonData(empty, backLabel));
+        if (command == "codes")
+        {
+            Assert.Equal("codes", ButtonData(api.Last("editMessageText"), "Все коды"));
+        }
+        else
+        {
+            Assert.Equal($"pair:{command}:{Pair.Id}", ButtonData(api.Last("editMessageText"), "Game8"));
+        }
 
         async Task OpenCatalogAsync()
         {
@@ -662,7 +709,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
-    public async Task WelcomeRendersARewardWithAnImageAsAnInlineEmojiAndLink()
+    public async Task ZzzWelcomeRendersARewardWithAnImageAsLocalizedPlainText()
     {
         var html = await System.IO.File.ReadAllTextAsync(
             Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", "zzz-codes.html"), TestContext.Current.CancellationToken);
@@ -675,12 +722,34 @@ public sealed class TelegramInterfaceTests : IDisposable
         var welcome = api.Last("sendMessage");
         var text = WebUtility.HtmlDecode(Text(welcome));
         Assert.Contains("<code>3BRINGER1202</code>", text);
-        Assert.Contains("🌈 <a href=\"https://game8.co/games/Zenless-Zone-Zero/archives/460057\">Polychrome ×120</a>", text);
+        Assert.Contains("🌈 Полихромы ×120", text);
+        Assert.DoesNotContain("<a href=", text);
         Assert.DoesNotContain(rewardCode.Rewards[0].ImageUrl!.AbsoluteUri, text);
         Assert.True(welcome.Payload.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean());
         Assert.Equal(1, api.Count("sendMessage"));
         Assert.Equal(0, api.Count("sendPhoto"));
         Assert.Empty(store.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
+    public async Task SavedZzzDeliveryLocalizesRewardsAndKeepsOnlyTheRedemptionLink()
+    {
+        Apply(Code("ALPHA"));
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+        var job = Assert.Single(store.GetDueImmediateDeliveries(10));
+        var redemptionUrl = Pair.GetRedemptionUrl("ALPHA").AbsoluteUri;
+        var html = $"<a href=\"{WebUtility.HtmlEncode(redemptionUrl)}\">ALPHA</a>\n" +
+            $"{WebUtility.HtmlEncode("📘 ")}<a href=\"https://game8.co/item\">{WebUtility.HtmlEncode("Senior Investigator Log ×1,200")}</a>\n" +
+            WebUtility.HtmlEncode("🎁 Energy Transfer Fluid ×2");
+        store.PlanDelivery([job], (_, items) => new DeliveryDraft("Welcome",
+            [[new DeliveryFragment(items[0].Identity, html, html)]]));
+
+        using var worker = CreateDeliveryWorker(ReopenStore());
+        await worker.RunOneAsync(TestContext.Current.CancellationToken);
+
+        var message = XElement.Parse($"<root>{Text(api.Last("sendMessage"))}</root>");
+        Assert.Equal(redemptionUrl, Assert.Single(message.Elements("a")).Attribute("href")?.Value);
+        Assert.Contains("📕 Журнал эксперта ×1,200\n💧 Жидкий проводник ×2", message.Value);
     }
 
     [Theory]
@@ -692,14 +761,14 @@ public sealed class TelegramInterfaceTests : IDisposable
     {
         var reward = new PromoCodeReward("Energy & Power", 2, new Uri(href), null);
         var code = Code("ALPHA") with { Rewards = [reward] };
-        Apply(code);
-        var card = Assert.Single(TelegramCards.Render("Codes", Pair, SubscriptionFormat.Link, [code]));
+        Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([code], null)));
+        var card = Assert.Single(TelegramCards.Render("Codes", PetitPlanet, SubscriptionFormat.Link, [code]));
         Assert.DoesNotContain(href, card);
         Assert.Contains("Energy &amp; Power", card);
 
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+        store.Subscribe(Owner, PetitPlanet.Id, SubscriptionFormat.Link);
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
-        var legacyHtml = $"<a href=\"{Pair.GetRedemptionUrl(code.Code)}\">ALPHA</a> <a href=\"{href}\">Energy &amp; Power ×2</a>";
+        var legacyHtml = $"<a href=\"{PetitPlanet.GetRedemptionUrl(code.Code)}\">ALPHA</a> <a href=\"{href}\">Energy &amp; Power ×2</a>";
         store.PlanDelivery([job], (_, items) => new DeliveryDraft("Welcome",
             [[new DeliveryFragment(items[0].Identity, legacyHtml, legacyHtml)]]));
         using var worker = CreateDeliveryWorker(ReopenStore());
@@ -707,7 +776,7 @@ public sealed class TelegramInterfaceTests : IDisposable
 
         var message = XElement.Parse($"<root>{Text(api.Last("sendMessage"))}</root>");
         Assert.Contains("Energy & Power ×2", message.Value);
-        Assert.Equal(Pair.GetRedemptionUrl(code.Code).AbsoluteUri, Assert.Single(message.Elements("a")).Attribute("href")?.Value);
+        Assert.Equal(PetitPlanet.GetRedemptionUrl(code.Code).AbsoluteUri, Assert.Single(message.Elements("a")).Attribute("href")?.Value);
     }
 
     [Theory]
@@ -715,6 +784,8 @@ public sealed class TelegramInterfaceTests : IDisposable
     [InlineData("new")]
     public async Task CatalogPagesKeepNavigationAndCanBeRetriedAfterAFailedEdit(string action)
     {
+        var backLabel = action == "codes" ? "В главное меню" : "Назад";
+        var back = action == "codes" ? "menu" : $"game:{action}:{Pair.Id}";
         Apply(Code("ALPHA") with { Note = new string('a', 2800) },
             Code("BETA") with { Note = new string('b', 2800) },
             Code("GAMMA") with { Note = new string('c', 2800) });
@@ -724,7 +795,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         var first = api.Last("editMessageText");
         var next = ButtonData(first, "2/3 →");
         Assert.Contains("ALPHA", Text(first));
-        Assert.Equal($"game:{action}:{Pair.Id}", ButtonData(first, "Назад"));
+        Assert.Equal(back, ButtonData(first, backLabel));
 
         await Callback($"pair:{action}:{Pair.Id}");
         api.RejectNextEdit = true;
@@ -733,12 +804,12 @@ public sealed class TelegramInterfaceTests : IDisposable
         await Callback(next);
         var middle = api.Last("editMessageText");
         Assert.Contains("BETA", Text(middle));
-        Assert.Equal($"game:{action}:{Pair.Id}", ButtonData(middle, "Назад"));
+        Assert.Equal(back, ButtonData(middle, backLabel));
 
         await Callback(ButtonData(middle, "3/3 →"));
         var last = api.Last("editMessageText");
         Assert.Contains("GAMMA", Text(last));
-        Assert.Equal($"game:{action}:{Pair.Id}", ButtonData(last, "Назад"));
+        Assert.Equal(back, ButtonData(last, backLabel));
         await Callback(ButtonData(last, "← 2/3"));
         Assert.Equal(Text(middle), Text(api.Last("editMessageText")));
         Assert.Equal(0, api.Count("sendMessage"));
@@ -938,7 +1009,9 @@ public sealed class TelegramInterfaceTests : IDisposable
             var fragment = Assert.Single(draft.Parts[1]);
             draft.Parts[1][0] = fragment with
             {
-                Link = fragment.Link + "\n<a href=\"https://elsewhere.example/reward\">Legacy reward</a>"
+                Link = fragment.Link +
+                    $"\n{WebUtility.HtmlEncode("🎁 ")}<a href=\"https://game8.co/coin\">{WebUtility.HtmlEncode("Dough ×5")}</a>" +
+                    $"\n{WebUtility.HtmlEncode("🎁 ")}<a href=\"https://elsewhere.example/reward\">{WebUtility.HtmlEncode("Curio Sea Whistle ×2")}</a>"
             };
             return draft;
         });
@@ -955,11 +1028,14 @@ public sealed class TelegramInterfaceTests : IDisposable
 
         var message = Text(api.Last("sendMessage"));
         Assert.Contains(DatedLine("29 февраля"), message);
-        Assert.Contains("Legacy reward", message);
         Assert.DoesNotContain("ALPHA", message);
         var markup = XElement.Parse($"<root>{message}</root>");
-        Assert.Equal(["https://planet.hoyoverse.com/en-us/redeem?code=BETA", "https://game8.co/item"],
-            markup.Elements("a").Select(element => element.Attribute("href")?.Value));
+        Assert.Contains("💎 Кварц ×3", markup.Value);
+        Assert.Contains("🪙 Монетка ×5\n🎺 Чудесный морской рожок ×2", markup.Value);
+        Assert.Equal(
+            [("https://planet.hoyoverse.com/ru-ru/redeem?code=BETA", "BETA"), ("https://game8.co/item", "Кварц ×3"),
+                ("https://game8.co/coin", "Монетка ×5")],
+            markup.Elements("a").Select(element => (element.Attribute("href")?.Value, element.Value)));
         Assert.InRange(markup.Value.Length, 1, 4096);
         Assert.Null(reopened.GetNextDeliveryPlan());
         Assert.Equal(2, api.Count("sendMessage"));
@@ -1094,7 +1170,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             Assert.DoesNotContain("�", parsed.Value);
         });
         var text = string.Concat(cards.Select(card => XElement.Parse($"<root>{card}</root>").Value));
-        Assert.Contains("🌈 Polychrome ×120", text);
+        Assert.Contains("🌈 Полихромы ×120", text);
         Assert.EndsWith(code.Note, text);
     }
 
@@ -1109,11 +1185,11 @@ public sealed class TelegramInterfaceTests : IDisposable
             Rewards = [.. rewardUrls.Select((url, index) => new PromoCodeReward($"Награда {index + 1}", 1, url, null)),
                 new PromoCodeReward("Бонус", 1, oversizedUrl, null)]
         };
-        var cards = TelegramCards.Render("Коды", Pair, SubscriptionFormat.Link, [code]);
-        var draft = TelegramCards.Plan(Pair, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
+        var cards = TelegramCards.Render("Коды", PetitPlanet, SubscriptionFormat.Link, [code]);
+        var draft = TelegramCards.Plan(PetitPlanet, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
         var linkedParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Link))).ToArray();
         var textParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Text))).ToArray();
-        var expectedLinks = new[] { Pair.GetRedemptionUrl(code.Code) }.Concat(rewardUrls).Select(url => url.AbsoluteUri);
+        var expectedLinks = new[] { PetitPlanet.GetRedemptionUrl(code.Code) }.Concat(rewardUrls).Select(url => url.AbsoluteUri);
 
         Assert.True(cards.Count > 1);
         Assert.True(draft.Parts.Length > 1);
@@ -1125,7 +1201,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             html => Assert.InRange(Encoding.UTF8.GetByteCount(html), 1, TelegramCards.HtmlByteLimit));
 
         var legacyHtml = "<b>Коды</b>\n" + string.Join("\n", rewardUrls.Select(url => $"<a href=\"{url.AbsoluteUri}\">Награда</a>"));
-        var restored = TelegramCards.FilterSavedLinks(Pair, legacyHtml);
+        var restored = TelegramCards.PrepareSavedHtml(PetitPlanet, legacyHtml);
         Assert.InRange(Encoding.UTF8.GetByteCount(restored), 1, TelegramCards.HtmlByteLimit);
         Assert.Equal("Коды\n" + string.Join("\n", Enumerable.Repeat("Награда", rewardUrls.Length)), restored);
 

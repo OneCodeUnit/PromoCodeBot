@@ -95,7 +95,7 @@ internal sealed class TelegramDeliveryWorker(
 
         try
         {
-            await messages.SendTextAsync(part.Subscription.ChatId, TelegramCards.FilterSavedLinks(pair, part.Html), token);
+            await messages.SendTextAsync(part.Subscription.ChatId, TelegramCards.PrepareSavedHtml(pair, part.Html), token);
             var sentAt = RecordAttempt();
             logger.LogInformation("Telegram sent promo code notification {PlanId}, part {Part}/{PartCount}, for {PairId}.",
                 part.PlanId, part.Index + 1, part.Count, pair.Id);
