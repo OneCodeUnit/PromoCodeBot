@@ -100,6 +100,7 @@ public sealed class Game8PageParserTests
 
     [Theory]
     [InlineData(PetitPlanetChapterEnd, "", "active chapter boundary")]
+    [InlineData("<h2>Petit Planet Codes</h2>", "<h2>Petit Planet Codes</h2><h2>Petit Planet 1.0 Codes</h2>", "heading for active codes")]
     [InlineData("All Active Redeem Codes</h3>", "All Active Redeem Codes</h3><h3>All Active Redeem Codes</h3>", "heading for all active codes")]
     [InlineData("Redeem Codes</th>", "Code</th>", "have Redeem Codes and Rewards columns")]
     [InlineData("> ×2", "> ×0", "positive quantity")]

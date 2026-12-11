@@ -44,7 +44,7 @@ public sealed class Game8PageParser
             Regex.IsMatch(ReadText(block), @"\b(?:How to Redeem|Expired)\b", HeadingOptions));
         var codeChapters = endOfCodeChapters < 0 ? blocks : blocks[..endOfCodeChapters];
         var activeHeading = FindHeading(codeChapters, "h2",
-            petitPlanet ? @"\APetit Planet Codes\z" : @"\AActive Zenless Zone Zero Codes?\b", "active codes");
+            petitPlanet ? @"\APetit Planet(?: [0-9]+(?:\.[0-9]+)*)? Codes\z" : @"\AActive Zenless Zone Zero Codes?\b", "active codes");
         var activeChapterEnd = FindBoundary(blocks, activeHeading, "h1", "h2");
         if (petitPlanet && activeChapterEnd == blocks.Length)
         {
