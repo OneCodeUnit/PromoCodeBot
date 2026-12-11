@@ -211,7 +211,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
-    public async Task RegisteredServicesDeliverOnePetitPlanetBatchAndKeepItsDateAfterFailureAndRestart()
+    public async Task RegisteredServicesDeliverAcrossGame8PairsAndKeepThePetitPlanetBatchAfterRestart()
     {
         const string newCode = "PTPLNEW2026";
         const string newRow = """
@@ -222,9 +222,23 @@ public sealed class TelegramInterfaceTests : IDisposable
             """;
         var token = TestContext.Current.CancellationToken;
         var fixtures = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8");
-        var zzzHtml = await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, "zzz-codes.html"), token);
-        var planetHtml = await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, "petit-planet-codes.html"), token);
-        var pages = new Dictionary<Uri, string> { [Pair.SourceUrl] = zzzHtml, [PetitPlanet.SourceUrl] = planetHtml };
+        var genshin = PromoCodePair.GenshinImpactGame8;
+        var starRail = PromoCodePair.HonkaiStarRailGame8;
+        var pairFixtures = new (PromoCodePair Pair, string Fixture)[]
+        {
+            (Pair, "zzz-codes.html"),
+            (PetitPlanet, "petit-planet-codes.html"),
+            (genshin, "genshin-impact-codes.html"),
+            (starRail, "honkai-star-rail-codes.html")
+        };
+        var expectedRequests = pairFixtures.Select(item => item.Pair.SourceUrl).ToArray();
+        var pages = new Dictionary<Uri, string>();
+        foreach (var (pair, fixture) in pairFixtures)
+        {
+            pages.Add(pair.SourceUrl, await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, fixture), token));
+        }
+
+        var planetHtml = pages[PetitPlanet.SourceUrl];
         var requested = new List<Uri>();
         var acceptancePath = Path.ChangeExtension(path, "acceptance.db");
         var keyFile = Path.Combine(Path.GetDirectoryName(path)!, "test-database-key");
@@ -243,15 +257,32 @@ public sealed class TelegramInterfaceTests : IDisposable
                 var catalog = services.GetRequiredService<PromoCodeStore>();
 
                 await work.RunDueChecksAsync(token);
-                Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl], requested);
+                Assert.Equal(expectedRequests, requested);
                 var planetCodes = catalog.GetCatalog(PetitPlanet.Id).ActiveCodes;
                 Assert.Equal(14, planetCodes.Count);
                 Assert.Equal(7, catalog.GetCatalog(Pair.Id).ActiveCodes.Count);
+                Assert.Equal(5, catalog.GetCatalog(genshin.Id).ActiveCodes.Count);
+                Assert.Equal(7, catalog.GetCatalog(starRail.Id).ActiveCodes.Count);
                 await UseButtonAsync(handler, Owner, $"confirm:{Pair.Id}:text");
                 await UseButtonAsync(handler, Owner, $"confirm:{PetitPlanet.Id}:link");
                 await UseButtonAsync(handler, Other, $"confirm:{Pair.Id}:text");
+                foreach (var (chat, pair) in new[] { (Owner, genshin), (Other, starRail) })
+                {
+                    await UseButtonAsync(handler, chat, "subscribe");
+                    await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), $"{pair.GameName} × Game8"));
+                    await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), "Ссылка"));
+                    await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), "Подтвердить"));
+                }
+
                 await DrainDeliveriesAsync(delivery, token);
-                Assert.Equal(3, api.Count("sendMessage"));
+                Assert.Equal(5, api.Count("sendMessage"));
+                var genshinWelcome = MessageFor(genshin);
+                Assert.Equal(Owner, ChatId(genshinWelcome));
+                Assert.Contains("https://genshin.hoyoverse.com/en/gift?code=BDDXLL2RKD9S", Text(genshinWelcome));
+                Assert.DoesNotContain("THEWORLDSHELOVES", Text(genshinWelcome));
+                var starRailWelcome = MessageFor(starRail);
+                Assert.Equal(Other, ChatId(starRailWelcome));
+                Assert.Contains("https://hsr.hoyoverse.com/gift?code=AeonAha", Text(starRailWelcome));
                 var planetWelcome = Assert.Single(api.Calls, call => call.Method == "sendMessage" && Text(call).Contains("Petit Planet"));
                 var welcomeText = WebUtility.HtmlDecode(Text(planetWelcome));
                 var secondSource = PetitPlanet with { Id = "petit-planet-source2", SourceId = "source2", SourceName = "Second source" };
@@ -270,10 +301,18 @@ public sealed class TelegramInterfaceTests : IDisposable
 
                 clock.Now = clock.Now.AddDays(1);
                 pages[PetitPlanet.SourceUrl] = planetHtml.Insert(planetHtml.IndexOf("</table>", StringComparison.Ordinal), newRow);
+                pages[genshin.SourceUrl] = pages[genshin.SourceUrl].Replace("BDDXLL2RKD9S", "GENSHINNEW2026", StringComparison.Ordinal);
+                pages[starRail.SourceUrl] = pages[starRail.SourceUrl].Replace("AeonAha", "StarRailNew2026", StringComparison.Ordinal);
                 await work.RunDueChecksAsync(token);
                 await DrainDeliveriesAsync(delivery, token);
 
-                var notice = Assert.Single(api.Calls.Where(call => call.Method == "sendMessage").Skip(3));
+                var genshinNotice = MessageFor(genshin, skip: 5);
+                Assert.Equal(Owner, ChatId(genshinNotice));
+                Assert.Contains("https://genshin.hoyoverse.com/en/gift?code=GENSHINNEW2026", Text(genshinNotice));
+                var starRailNotice = MessageFor(starRail, skip: 5);
+                Assert.Equal(Other, ChatId(starRailNotice));
+                Assert.Contains("https://hsr.hoyoverse.com/gift?code=StarRailNew2026", Text(starRailNotice));
+                var notice = MessageFor(PetitPlanet, skip: 5);
                 Assert.Equal(Owner, ChatId(notice));
                 Assert.Contains("Petit Planet × Game8 — новые коды", WebUtility.HtmlDecode(Text(notice)));
                 Assert.Contains("💎 Кварц ×3", WebUtility.HtmlDecode(Text(notice)));
@@ -293,7 +332,7 @@ public sealed class TelegramInterfaceTests : IDisposable
                 Assert.Equal(CheckResult.Succeeded, catalog.GetLatestCheck(Pair.Id)?.Result);
                 Assert.Equal(lastSuccess, catalog.GetCatalog(PetitPlanet.Id).LastSuccessfulAt);
                 Assert.Equal(batchId, catalog.GetLatestBatch(PetitPlanet.Id)?.Id);
-                Assert.Equal(4, api.Count("sendMessage"));
+                Assert.Equal(8, api.Count("sendMessage"));
             }
 
             using var connection = new SqliteDatabase(acceptancePath, DatabaseKey).CreateConnection();
@@ -306,8 +345,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             Assert.Equal("12-09", Assert.Single(reopenedCatalog.GetLatestBatch(PetitPlanet.Id)!.ActiveCodes).SourceDateAdded);
             var reopenedWorker = restarted.Services.GetServices<IHostedService>().OfType<Worker>().Single();
             Assert.Equal(clock.Now.AddHours(1), await reopenedWorker.RunDueChecksAsync(token));
-            Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl, Pair.SourceUrl, PetitPlanet.SourceUrl, Pair.SourceUrl, PetitPlanet.SourceUrl],
-                requested);
+            Assert.Equal(Enumerable.Repeat(expectedRequests, 3).SelectMany(urls => urls), requested);
 
             var reopenedHandler = restarted.Services.GetRequiredService<TelegramUpdateHandler>();
             await UseButtonAsync(reopenedHandler, Owner, "new");
@@ -325,6 +363,10 @@ public sealed class TelegramInterfaceTests : IDisposable
                 System.IO.File.Delete(file);
             }
         }
+
+        ApiCall MessageFor(PromoCodePair pair, int skip = 0) => Assert.Single(
+            api.Calls.Where(call => call.Method == "sendMessage").Skip(skip),
+            call => Text(call).Contains(pair.GameName, StringComparison.Ordinal));
 
         IHost BuildHost()
         {

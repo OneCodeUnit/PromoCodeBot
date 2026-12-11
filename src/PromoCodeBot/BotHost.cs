@@ -46,6 +46,8 @@ internal static class BotHost
             checkTime, timeZone, services.GetRequiredService<SqliteDatabase>().ReadScheduleSeed()));
         builder.Services.AddSingleton(PromoCodePair.ZenlessZoneZeroGame8);
         builder.Services.AddSingleton(PromoCodePair.PetitPlanetGame8);
+        builder.Services.AddSingleton(PromoCodePair.GenshinImpactGame8);
+        builder.Services.AddSingleton(PromoCodePair.HonkaiStarRailGame8);
         builder.Services.AddSingleton(new SqliteDatabase(config["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath, databaseKey));
         builder.Services.AddSingleton<PromoCodeStore>();
         builder.Services.AddSingleton<HourlyNotificationQueue>();

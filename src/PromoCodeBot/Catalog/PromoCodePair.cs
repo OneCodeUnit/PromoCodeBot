@@ -24,6 +24,22 @@ public sealed record PromoCodePair(
         SourceUrl: new Uri("https://game8.co/games/Petit-Planet/archives/636577"),
         RedemptionUrlTemplate: "https://planet.hoyoverse.com/ru-ru/redeem?code={code}");
 
+    public static PromoCodePair GenshinImpactGame8 { get; } = new(
+        Id: "genshin-impact-game8",
+        GameName: "Genshin Impact",
+        SourceId: "game8",
+        SourceName: "Game8",
+        SourceUrl: new Uri("https://game8.co/games/Genshin-Impact/archives/304759"),
+        RedemptionUrlTemplate: "https://genshin.hoyoverse.com/en/gift?code={code}");
+
+    public static PromoCodePair HonkaiStarRailGame8 { get; } = new(
+        Id: "honkai-star-rail-game8",
+        GameName: "Honkai: Star Rail",
+        SourceId: "game8",
+        SourceName: "Game8",
+        SourceUrl: new Uri("https://game8.co/games/Honkai-Star-Rail/archives/410296"),
+        RedemptionUrlTemplate: "https://hsr.hoyoverse.com/gift?code={code}");
+
     /// <summary>Подставляет код в ссылку погашения, предварительно кодируя его для URL.</summary>
     public Uri GetRedemptionUrl(string code) =>
         new(RedemptionUrlTemplate.Replace("{code}", Uri.EscapeDataString(code), StringComparison.Ordinal));

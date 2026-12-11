@@ -11,14 +11,16 @@ public sealed class Game8PageParser
     private const RegexOptions HeadingOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private const string LivestreamHeading = @"\AVersion [0-9]+(?:\.[0-9]+)* Livestream Codes\z";
     private const string ZzzCodeHeader = @"\A(?:[0-9]+(?:\.[0-9]+)* )?Code\z";
-    private const string PetitPlanetCodeHeader = @"\ARedeem Codes\z";
+    private const string RedeemCodesHeader = @"\ARedeem Codes\z";
+    private const string GlobalCodesHeader = @"\AGlobal Codes\z";
 
     /// <summary>Извлекает действующие и трансляционные коды из ожидаемой структуры статьи Game8.</summary>
     /// <remarks>При изменении разметки или неоднозначных данных парсер завершает разбор ошибкой, чтобы не сохранить неполный каталог.</remarks>
     public PromoCodeSnapshot Parse(string html, PromoCodePair pair)
     {
         var petitPlanet = pair.Id == PromoCodePair.PetitPlanetGame8.Id;
-        if (!petitPlanet && pair.Id != PromoCodePair.ZenlessZoneZeroGame8.Id)
+        var genshinOrStarRail = pair.Id == PromoCodePair.GenshinImpactGame8.Id || pair.Id == PromoCodePair.HonkaiStarRailGame8.Id;
+        if (!petitPlanet && !genshinOrStarRail && pair.Id != PromoCodePair.ZenlessZoneZeroGame8.Id)
         {
             throw new ArgumentException($"Unsupported Game8 pair '{pair.Id}'.", nameof(pair));
         }
@@ -35,7 +37,7 @@ public sealed class Game8PageParser
             throw new InvalidDataException("Game8 HTML must contain one article.");
         }
 
-        var blocks = articles[0].QuerySelectorAll("h1, h2, h3, h4, table, p.a-paragraph")
+        var blocks = articles[0].QuerySelectorAll("h1, h2, h3, h4, table, p.a-paragraph, ul.a-list")
             .Where(block => block.ParentElement?.Closest("table") is null)
             .ToArray();
 
@@ -43,6 +45,11 @@ public sealed class Game8PageParser
             block.LocalName == "h2" &&
             Regex.IsMatch(ReadText(block), @"\b(?:How to Redeem|Expired)\b", HeadingOptions));
         var codeChapters = endOfCodeChapters < 0 ? blocks : blocks[..endOfCodeChapters];
+        if (genshinOrStarRail)
+        {
+            return ReadGenshinOrStarRail(blocks, codeChapters, pair);
+        }
+
         var activeHeading = FindHeading(codeChapters, "h2",
             petitPlanet ? @"\APetit Planet(?: [0-9]+(?:\.[0-9]+)*)? Codes\z" : @"\AActive Zenless Zone Zero Codes?\b", "active codes");
         var activeChapterEnd = FindBoundary(blocks, activeHeading, "h1", "h2");
@@ -57,23 +64,120 @@ public sealed class Game8PageParser
         var activeEnd = FindBoundary(activeChapter, activeStart, petitPlanet ? ["h3", "h4"] : ["h3"]);
         var active = activeChapter[(activeStart + 1)..activeEnd];
 
-        var (activeCodes, activeNotes) = ReadSection(active, PromoCodeSection.Active, pair.SourceUrl, petitPlanet);
-        var livestreamCodes = ReadLivestream(blocks, codeChapters, active, pair.SourceUrl, petitPlanet);
+        var (activeCodes, activeNotes) = ReadSection(active, PromoCodeSection.Active, pair,
+            petitPlanet ? RedeemCodesHeader : ZzzCodeHeader);
+        var livestreamCodes = ReadLivestream(blocks, codeChapters, active, pair);
         var alternativeNote = activeNotes.FirstOrDefault(note => ReadText(note).Contains("alternative codes", StringComparison.OrdinalIgnoreCase));
+        return BuildSnapshot(activeCodes.Concat(livestreamCodes), alternativeNote is null ? null : ReadText(alternativeNote));
+    }
 
+    private static PromoCodeSnapshot ReadGenshinOrStarRail(IElement[] blocks, IElement[] codeChapters, PromoCodePair pair)
+    {
+        var genshin = pair.Id == PromoCodePair.GenshinImpactGame8.Id;
+        var activeHeading = FindHeading(codeChapters, "h2",
+            genshin ? @"\AGenshin Impact Codes\z" : @"\AActive Redeem Codes(?: for [A-Za-z]+ [0-9]{4})?\z",
+            "active codes");
+        var activeChapter = ReadChapter(blocks, activeHeading);
+        var activeStart = FindHeading(activeChapter, "h3",
+            genshin ? @"\ALatest Redeem Codes\z" : @"\ANew HSR Codes(?: in [A-Za-z]+ [0-9]{4})?\z",
+            "all active codes");
+        var active = activeChapter[(activeStart + 1)..FindBoundary(activeChapter, activeStart, "h3", "h4")];
+        var (activeCodes, _) = ReadSection(active, PromoCodeSection.Active, pair, RedeemCodesHeader);
+
+        var livestreamHeading = FindHeading(codeChapters, genshin ? "h2" : "h2, h3",
+            genshin ? @"\A[0-9]+(?:\.[0-9]+)* Special Program Codes\z" : @"\AHSR [0-9]+(?:\.[0-9]+)* Livestream Redeem Codes\z",
+            "special program codes", required: false);
+        IElement[] streamBlocks = [];
+        PromoCode[] streamCodes = [];
+        if (livestreamHeading >= 0)
+        {
+            var chapter = ReadChapter(blocks, livestreamHeading);
+            if (genshin)
+            {
+                var global = FindHeading(chapter, "h4", @"\AGlobal-Exclusive Codes\z", "global special program codes");
+                streamBlocks = chapter[(global + 1)..FindBoundary(chapter, global, "h3", "h4")];
+                (streamCodes, _) = ReadSection(streamBlocks, PromoCodeSection.Livestream, pair, GlobalCodesHeader);
+            }
+            else
+            {
+                chapter = blocks[(livestreamHeading + 1)..FindBoundary(blocks, livestreamHeading, "h1", "h2", "h3", "h4")];
+                streamCodes = ReadStarRailLivestreamList(chapter, pair);
+            }
+
+            var (note, deadline) = Game8LivestreamNotes.ReadSharedDeadline(chapter);
+            streamCodes = streamCodes.Select(code => code with { Note = note, ExpiresAt = deadline }).ToArray();
+        }
+
+        if (codeChapters.Except(active).Except(streamBlocks).Any(block => block.LocalName == "table" && IsCodeTable(block)))
+        {
+            throw new InvalidDataException("Game8 has a codes table outside the recognized sections.");
+        }
+
+        return BuildSnapshot(activeCodes.Concat(streamCodes), alternativeNote: null);
+    }
+
+    private static PromoCode[] ReadStarRailLivestreamList(IElement[] blocks, PromoCodePair pair)
+    {
+        var lists = blocks.Where(block => block.LocalName == "ul").ToArray();
+        if (lists.Length != 1 || lists[0].Children.Length == 0)
+        {
+            throw new InvalidDataException("Game8 must contain one list of Star Rail livestream codes.");
+        }
+
+        return lists[0].Children.Select(item =>
+        {
+            var links = item.Children;
+            var code = links.Length > 0 ? ReadText(links[0]) : "";
+            if (item.LocalName != "li" || links.Length < 2 || links.Any(link => !link.Matches("a[href]")) ||
+                !IsCode(code) || ReadWebUrl(pair.SourceUrl, links[0].GetAttribute("href")) != pair.GetRedemptionUrl(code) ||
+                links[0].NextSibling?.TextContent.Trim() != "(")
+            {
+                throw new InvalidDataException("Expected a Star Rail livestream code link followed by reward links.");
+            }
+
+            var rewards = links.Skip(1).Select((link, index) =>
+            {
+                var suffix = index == links.Length - 2 ? ")" : ",";
+                var amount = NormalizeSpace(link.NextSibling?.TextContent ?? "");
+                if (!amount.EndsWith(suffix, StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException($"Unrecognized livestream rewards for {code}.");
+                }
+
+                return ReadLinkedReward(link, amount[..^1].TrimEnd(), pair.SourceUrl);
+            }).ToArray();
+            return new PromoCode(code, code.ToUpperInvariant(), Region: null, rewards, PromoCodeSection.Livestream,
+                Note: null, ExpiresAt: null, DeclaredExpired: false);
+        }).ToArray();
+    }
+
+    private static IElement[] ReadChapter(IElement[] blocks, int heading)
+    {
+        var end = FindBoundary(blocks, heading, "h1", "h2");
+        if (end == blocks.Length)
+        {
+            throw new InvalidDataException("Game8 HTML ends before the codes chapter boundary.");
+        }
+
+        return blocks[(heading + 1)..end];
+    }
+
+    private static PromoCodeSnapshot BuildSnapshot(IEnumerable<PromoCode> entries, string? alternativeNote)
+    {
         // Код может встречаться в обеих секциях: объединяем записи по ключу, не теряя награды и метаданные.
         var codes = new Dictionary<string, PromoCode>(StringComparer.OrdinalIgnoreCase);
-        foreach (var code in activeCodes.Concat(livestreamCodes))
+        foreach (var code in entries)
         {
             codes[code.Key] = codes.TryGetValue(code.Key, out var previous) ? Merge(previous, code) : code;
         }
 
-        return new PromoCodeSnapshot(codes.Values.ToArray(), alternativeNote is null ? null : ReadText(alternativeNote));
+        return new PromoCodeSnapshot(codes.Values.ToArray(), alternativeNote);
     }
 
     private static IEnumerable<PromoCode> ReadLivestream(
-        IElement[] blocks, IElement[] codeChapters, IElement[] activeSection, Uri articleUrl, bool petitPlanet)
+        IElement[] blocks, IElement[] codeChapters, IElement[] activeSection, PromoCodePair pair)
     {
+        var petitPlanet = pair.Id == PromoCodePair.PetitPlanetGame8.Id;
         var start = FindHeading(codeChapters, "h3", LivestreamHeading, "livestream codes", required: !petitPlanet);
         if (start < 0)
         {
@@ -93,7 +197,8 @@ public sealed class Game8PageParser
         }
 
         var end = FindBoundary(blocks, start, petitPlanet ? ["h1", "h2", "h3", "h4"] : ["h1", "h2", "h3"]);
-        var (codes, notes) = ReadSection(blocks[(start + 1)..end], PromoCodeSection.Livestream, articleUrl, petitPlanet);
+        var (codes, notes) = ReadSection(blocks[(start + 1)..end], PromoCodeSection.Livestream, pair,
+            petitPlanet ? $"{ZzzCodeHeader}|{RedeemCodesHeader}" : ZzzCodeHeader);
         return codes.Select(code => Game8LivestreamNotes.Apply(code, notes));
     }
 
@@ -101,8 +206,8 @@ public sealed class Game8PageParser
     {
         var headers = table.QuerySelector("tr")?.Children.Select(ReadText).ToArray() ?? [];
         return table.QuerySelector("input.a-clipboard__textInput") is not null ||
-            (headers.Contains("Rewards", StringComparer.OrdinalIgnoreCase) && headers.Any(text =>
-                Regex.IsMatch(text, ZzzCodeHeader, HeadingOptions) || Regex.IsMatch(text, PetitPlanetCodeHeader, HeadingOptions)));
+            (headers.Any(text => Regex.IsMatch(text, @"\ARewards?\z", HeadingOptions)) &&
+                headers.Any(text => Regex.IsMatch(text, $"{ZzzCodeHeader}|{RedeemCodesHeader}|{GlobalCodesHeader}", HeadingOptions)));
     }
 
     private static int FindHeading(IElement[] blocks, string tag, string pattern, string description, bool required = true)
@@ -117,7 +222,7 @@ public sealed class Game8PageParser
     }
 
     private static bool IsHeading(IElement block, string tag, string pattern) =>
-        block.LocalName == tag && Regex.IsMatch(ReadText(block), pattern, HeadingOptions);
+        block.Matches(tag) && Regex.IsMatch(ReadText(block), pattern, HeadingOptions);
 
     private static int FindBoundary(IElement[] blocks, int start, params string[] headings)
     {
@@ -126,7 +231,7 @@ public sealed class Game8PageParser
     }
 
     private static (PromoCode[] Codes, IElement[] Notes) ReadSection(
-        IElement[] blocks, PromoCodeSection section, Uri articleUrl, bool petitPlanet)
+        IElement[] blocks, PromoCodeSection section, PromoCodePair pair, string codePattern)
     {
         var tableIndex = Array.FindIndex(blocks, block => block.LocalName == "table");
         if (tableIndex < 0 || blocks.Count(block => block.LocalName == "table") != 1)
@@ -141,15 +246,20 @@ public sealed class Game8PageParser
         }
 
         var headers = rows[0].Children.Select(ReadText).ToArray();
-        var codePattern = petitPlanet && section == PromoCodeSection.Active ? PetitPlanetCodeHeader : ZzzCodeHeader;
-        var codeColumn = Array.FindIndex(headers, text => Regex.IsMatch(text, codePattern, HeadingOptions) ||
-            (petitPlanet && section == PromoCodeSection.Livestream && Regex.IsMatch(text, PetitPlanetCodeHeader, HeadingOptions)));
-        var rewardsColumn = Array.FindIndex(headers, text => text.Equals("Rewards", StringComparison.OrdinalIgnoreCase));
+        var codeColumn = Array.FindIndex(headers, text => Regex.IsMatch(text, codePattern, HeadingOptions));
+        var starRail = pair.Id == PromoCodePair.HonkaiStarRailGame8.Id;
+        var rewardsPattern = starRail ? @"\ARewards?\z" : @"\ARewards\z";
+        var rewardsColumn = Array.FindIndex(headers, text => Regex.IsMatch(text, rewardsPattern, HeadingOptions));
         if (headers.Length != 2 || codeColumn < 0 || rewardsColumn < 0 ||
             rows[0].Children.Any(cell => cell.LocalName != "th" || HasSpans(cell)))
         {
-            var codeHeader = petitPlanet && section == PromoCodeSection.Active ? "Redeem Codes" : "Code";
-            throw new InvalidDataException($"Game8 {section} table must have {codeHeader} and Rewards columns.");
+            var codeHeader = codePattern switch
+            {
+                RedeemCodesHeader => "Redeem Codes",
+                GlobalCodesHeader => "Global Codes",
+                _ => "Code"
+            };
+            throw new InvalidDataException($"Game8 {section} table must have {codeHeader} and {(starRail ? "Reward" : "Rewards")} columns.");
         }
 
         // Каждая строка проверяется отдельно, а номер строки добавляется к ошибке для диагностики изменений сайта.
@@ -164,7 +274,7 @@ public sealed class Game8PageParser
                     throw new InvalidDataException("Expected one cell per column.");
                 }
 
-                codes.Add(ReadRow(cells[codeColumn], cells[rewardsColumn], section, articleUrl, petitPlanet));
+                codes.Add(ReadRow(cells[codeColumn], cells[rewardsColumn], section, pair));
             }
             catch (InvalidDataException exception)
             {
@@ -177,11 +287,11 @@ public sealed class Game8PageParser
 
     private static bool HasSpans(IElement cell) => cell.HasAttribute("colspan") || cell.HasAttribute("rowspan");
 
-    private static PromoCode ReadRow(IElement codeCell, IElement rewardsCell, PromoCodeSection section, Uri articleUrl, bool petitPlanet)
+    private static PromoCode ReadRow(IElement codeCell, IElement rewardsCell, PromoCodeSection section, PromoCodePair pair)
     {
         var inputs = codeCell.QuerySelectorAll("input.a-clipboard__textInput");
         var code = inputs.Length == 1 ? NormalizeSpace(inputs[0].GetAttribute("value") ?? "") : "";
-        if (!Regex.IsMatch(code, @"\A[A-Za-z0-9]+\z"))
+        if (!IsCode(code))
         {
             throw new InvalidDataException("Expected one clipboard input with an alphanumeric code.");
         }
@@ -193,14 +303,31 @@ public sealed class Game8PageParser
             throw new InvalidDataException($"Unrecognized rewards for {code}.");
         }
 
-        var rewards = rewardsCell.Children
-            .Select(reward => petitPlanet ? ReadPetitPlanetReward(reward, articleUrl) : ReadReward(reward, articleUrl)).ToArray();
-        return new PromoCode(code, code.ToUpperInvariant(), petitPlanet ? null : ReadRegion(codeCell, widget),
+        var petitPlanet = pair.Id == PromoCodePair.PetitPlanetGame8.Id;
+        var rewardBlocks = rewardsCell.Children.AsEnumerable();
+        if (pair.Id == PromoCodePair.HonkaiStarRailGame8.Id)
+        {
+            // Game8 дополняет строки Star Rail пустыми блоками до одинакового числа наград.
+            rewardBlocks = rewardBlocks.Where(reward => reward.Children.Length > 0 || !string.IsNullOrWhiteSpace(reward.TextContent));
+        }
+
+        var rewards = rewardBlocks.Select(reward => petitPlanet
+            ? ReadPetitPlanetReward(reward, pair.SourceUrl)
+            : ReadReward(reward, pair.SourceUrl)).ToArray();
+        if (rewards.Length == 0)
+        {
+            throw new InvalidDataException($"Expected at least one reward for {code}.");
+        }
+
+        var region = pair.Id == PromoCodePair.ZenlessZoneZeroGame8.Id ? ReadRegion(codeCell, widget) : null;
+        return new PromoCode(code, code.ToUpperInvariant(), region,
             rewards, section, Note: null, ExpiresAt: null, DeclaredExpired: false)
         {
-            SourceDateAdded = petitPlanet ? ReadDateAdded(codeCell, widget) : null
+            SourceDateAdded = petitPlanet || pair.Id == PromoCodePair.GenshinImpactGame8.Id ? ReadDateAdded(codeCell, widget) : null
         };
     }
+
+    private static bool IsCode(string code) => code.Length > 0 && code.All(char.IsAsciiLetterOrDigit);
 
     private static string? ReadRegion(IElement codeCell, IElement widget)
     {
@@ -263,6 +390,13 @@ public sealed class Game8PageParser
         }
 
         var link = reward.Children[0];
+        var amount = NormalizeSpace(string.Concat(reward.ChildNodes.SkipWhile(node => node != link).Skip(1)
+            .OfType<IText>().Select(node => node.TextContent)));
+        return ReadLinkedReward(link, amount, articleUrl);
+    }
+
+    private static PromoCodeReward ReadLinkedReward(IElement link, string amount, Uri articleUrl)
+    {
         var image = link.QuerySelector("img");
         var name = ReadText(link);
         if (name.Length == 0)
@@ -270,8 +404,6 @@ public sealed class Game8PageParser
             name = NormalizeSpace(image?.GetAttribute("alt") ?? "");
         }
 
-        var amount = NormalizeSpace(string.Concat(reward.ChildNodes.SkipWhile(node => node != link).Skip(1)
-            .OfType<IText>().Select(node => node.TextContent)));
         var match = Regex.Match(amount, @"\A[x×]\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\z", HeadingOptions);
         if (name.Length == 0 || !match.Success ||
             !long.TryParse(match.Groups[1].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var quantity) || quantity <= 0)

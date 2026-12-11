@@ -1,6 +1,6 @@
 # PromoCodeBot
 
-Telegram-бот для промокодов **Zenless Zone Zero** и **Petit Planet**. Показывает коды из Game8 и присылает новые по подписке. В чате можно скопировать код или открыть страницу активации.
+Telegram-бот для промокодов **Zenless Zone Zero**, **Petit Planet**, **Genshin Impact** и **Honkai: Star Rail**. Показывает коды из Game8 и присылает новые по подписке. В чате можно скопировать код или открыть страницу активации.
 
 **[Открыть @hoyogamescodebot в Telegram](https://t.me/hoyogamescodebot)** · [Политика конфиденциальности](PRIVACY.md)
 
@@ -22,7 +22,7 @@ Telegram-бот для промокодов **Zenless Zone Zero** и **Petit Pla
 
 Бот проверяет Game8 раз в день. В режиме **Сразу** новые коды отправляются после того, как бот их найдёт. Для доставки в удобное время выберите целый час в меню `/notifications`.
 
-Страницы источника · [Zenless Zone Zero](https://game8.co/games/Zenless-Zone-Zero/archives/435683) · [Petit Planet](https://game8.co/games/Petit-Planet/archives/636577)
+Страницы источника · [Zenless Zone Zero](https://game8.co/games/Zenless-Zone-Zero/archives/435683) · [Petit Planet](https://game8.co/games/Petit-Planet/archives/636577) · [Genshin Impact](https://game8.co/games/Genshin-Impact/archives/304759) · [Honkai: Star Rail](https://game8.co/games/Honkai-Star-Rail/archives/410296)
 
 ## Как запустить своего бота
 

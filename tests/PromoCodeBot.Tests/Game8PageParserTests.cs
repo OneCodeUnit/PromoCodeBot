@@ -15,6 +15,72 @@ public sealed class Game8PageParserTests
     private readonly Game8PageParser parser = new();
 
     [Fact]
+    public async Task GenshinReadsActiveCodesAndAppliesTheSharedSpecialProgramDeadline()
+    {
+        var snapshot = parser.Parse(await ReadFixture("genshin-impact-codes.html"), PromoCodePair.GenshinImpactGame8);
+
+        var active = snapshot.Codes.Where(code => code.Sections == PromoCodeSection.Active).ToArray();
+        Assert.Equal(["BDDXLL2RKD9S", "POYMANSXF877", "PJ2KEBRAYSRM", "CDOF4X83H7X2", "GENSHINGIFT"],
+            active.Select(code => code.Code));
+        Assert.Equal(["12-04", "11-25", "10-23", "11-19", null], active.Select(code => code.SourceDateAdded));
+        Assert.Equal(["Primogem ×60", "Adventurer's Experience ×5"], active[0].Rewards.Select(reward => reward.DisplayText));
+
+        var stream = snapshot.Codes.Where(code => code.Sections == PromoCodeSection.Livestream).ToArray();
+        Assert.Equal(["THEWORLDSHELOVES", "CRYOARCHONAFS", "THEHEADMAID"], stream.Select(code => code.Code));
+        var deadline = new DateTimeOffset(2026, 12, 7, 0, 0, 0, TimeSpan.FromHours(-4));
+        Assert.All(stream, code =>
+        {
+            Assert.Equal(deadline, code.ExpiresAt);
+            Assert.Equal(deadline.Offset, code.ExpiresAt?.Offset);
+            Assert.True(code.IsActiveAt(deadline.AddSeconds(-1)));
+            Assert.False(code.IsActiveAt(deadline));
+        });
+        Assert.Equal("Mora ×50,000", stream[^1].Rewards[^1].DisplayText);
+    }
+
+    [Fact]
+    public async Task GenshinRejectsSpecialProgramCodesWithoutAReadableDeadline()
+    {
+        var html = (await ReadFixture("genshin-impact-codes.html")).Replace("UTC-4", "local time", StringComparison.Ordinal);
+        var exception = Assert.Throws<InvalidDataException>(() => parser.Parse(html, PromoCodePair.GenshinImpactGame8));
+
+        Assert.Contains("one readable deadline", exception.Message);
+    }
+
+    [Fact]
+    public async Task StarRailReadsAllActiveRowsAndIgnoresTheExpiredArchive()
+    {
+        var snapshot = parser.Parse(await ReadFixture("honkai-star-rail-codes.html"), PromoCodePair.HonkaiStarRailGame8);
+
+        Assert.Equal(["7B4VU9SSYEVT", "AeonAha", "OMEGA", "CREATIONNYMPH", "FAREWELL", "IFYOUAREREADINGTHIS", "STARRAILGIFT"],
+            snapshot.Codes.Select(code => code.Code));
+        Assert.All(snapshot.Codes, code => Assert.Equal(PromoCodeSection.Active, code.Sections));
+        Assert.Equal("AEONAHA", snapshot.Codes[1].Key);
+        Assert.Equal(["Stellar Jade ×50", "Credit ×10,000"], snapshot.Codes[0].Rewards.Select(reward => reward.DisplayText));
+        Assert.Equal(["Stellar Jade ×100", "Traveler's Guide ×4", "Bottled Soda ×5", "Credit ×50,000"],
+            snapshot.Codes[^1].Rewards.Select(reward => reward.DisplayText));
+    }
+
+    [Fact]
+    public async Task StarRailReadsTheLivestreamListWhenItAppearsBeforeTheArchive()
+    {
+        var html = await ReadFixture("honkai-star-rail-codes.html");
+        var start = html.IndexOf("<h3>HSR 4.7 Livestream Redeem Codes</h3>", StringComparison.Ordinal);
+        var end = html.IndexOf("<p class=\"a-paragraph\"><a ", start, StringComparison.Ordinal);
+        var streamSection = html[start..end].Replace("expired on", "expire on", StringComparison.Ordinal);
+        var instructions = html.IndexOf("<h2>How to Redeem", StringComparison.Ordinal);
+        var activeStreamHtml = html.Insert(instructions, streamSection);
+
+        var snapshot = parser.Parse(activeStreamHtml, PromoCodePair.HonkaiStarRailGame8);
+
+        var stream = snapshot.Codes.Where(code => code.Sections == PromoCodeSection.Livestream).ToArray();
+        Assert.Equal(["NEVERGONNAGIVE", "NEVERGONNAMAKE", "AHABLESSYOU"], stream.Select(code => code.Code));
+        Assert.Equal(["Stellar Jades ×100", "Credits ×50,000"], stream[0].Rewards.Select(reward => reward.DisplayText));
+        var deadline = new DateTimeOffset(2026, 10, 31, 10, 59, 0, TimeSpan.FromHours(-5));
+        Assert.All(stream, code => Assert.Equal(deadline, code.ExpiresAt));
+    }
+
+    [Fact]
     public async Task PetitPlanetFixtureContainsTheCompleteActiveCodesTable()
     {
         var snapshot = parser.Parse(await ReadFixture("petit-planet-codes.html"), PetitPlanet);
