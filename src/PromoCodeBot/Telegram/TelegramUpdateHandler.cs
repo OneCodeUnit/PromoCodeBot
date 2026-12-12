@@ -246,10 +246,13 @@ internal sealed class TelegramUpdateHandler(
 
     private Task ShowCodesAsync(ChatTarget target, string action, PromoCodePair pair, string back, int page = 0)
     {
-        var format = store.GetSubscriptions(target.Id).FirstOrDefault(subscription => subscription.PairId == pair.Id)?.Format
-            ?? (pair.GameName == PromoCodePair.GenshinImpactGame8.GameName ||
-                pair.GameName == PromoCodePair.HonkaiStarRailGame8.GameName
-                ? SubscriptionFormat.Link : SubscriptionFormat.Text);
+        var isGenshin = pair.GameName == PromoCodePair.GenshinImpactGame8.GameName;
+        var defaultFormat = isGenshin || pair.GameName == PromoCodePair.HonkaiStarRailGame8.GameName
+            ? SubscriptionFormat.Link : SubscriptionFormat.Text;
+        var format = isGenshin && action == "codes"
+            ? SubscriptionFormat.Link
+            : store.GetSubscriptions(target.Id).FirstOrDefault(subscription => subscription.PairId == pair.Id)?.Format
+                ?? defaultFormat;
         var name = PairLabel(pair);
         var backButton = action == "codes" ? Button("В главное меню", "menu") : Button("Назад", back);
         if (action == "codes")

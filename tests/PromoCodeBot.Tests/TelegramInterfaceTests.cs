@@ -53,6 +53,23 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
+    public async Task GenshinAllCodesLinksActiveCodesEvenWithTextSubscription()
+    {
+        var pair = PromoCodePair.GenshinImpactGame8;
+        new SqliteDatabase(path, DatabaseKey).Initialize(Moscow, pair);
+        var handler = new TelegramUpdateHandler(bot, new TelegramMessages(bot), store, [Pair, pair], Moscow);
+        Assert.True(store.ApplySnapshot(pair.Id, FirstDay, 1, new PromoCodeSnapshot([Code("GENSHINGIFT")], null)));
+        store.Subscribe(Owner, pair.Id, SubscriptionFormat.Text);
+
+        await Callback("codes", handler: handler);
+        await Callback(ButtonData(api.Last("editMessageText"), "Genshin Impact × Game8"), handler: handler);
+
+        var html = Text(api.Last("editMessageText"));
+        Assert.Contains("<a href=\"https://genshin.hoyoverse.com/ru/gift?code=GENSHINGIFT\">GENSHINGIFT</a>", html);
+        Assert.Equal(SubscriptionFormat.Text, Assert.Single(store.GetSubscriptions(Owner)).Format);
+    }
+
+    [Fact]
     public async Task OneGameCanHaveTwoSourcesWithIndependentTelegramSubscriptions()
     {
         var other = Pair with
