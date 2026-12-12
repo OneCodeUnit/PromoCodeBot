@@ -268,6 +268,12 @@ public sealed class TelegramInterfaceTests : IDisposable
                 await UseButtonAsync(handler, Other, $"confirm:{Pair.Id}:text");
                 foreach (var (chat, pair) in new[] { (Owner, genshin), (Other, starRail) })
                 {
+                    await UseButtonAsync(handler, chat, $"pair:codes:{pair.Id}");
+                    var html = Text(api.Last("editMessageText"));
+                    foreach (var active in catalog.GetCatalog(pair.Id).ActiveCodes)
+                    {
+                        Assert.Contains($"<a href=\"{pair.GetRedemptionUrl(active.Code)}\">{active.Code}</a>", html);
+                    }
                     await UseButtonAsync(handler, chat, "subscribe");
                     await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), $"{pair.GameName} × Game8"));
                     await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), "Ссылка"));
@@ -278,11 +284,15 @@ public sealed class TelegramInterfaceTests : IDisposable
                 Assert.Equal(5, api.Count("sendMessage"));
                 var genshinWelcome = MessageFor(genshin);
                 Assert.Equal(Owner, ChatId(genshinWelcome));
-                Assert.Contains("https://genshin.hoyoverse.com/en/gift?code=BDDXLL2RKD9S", Text(genshinWelcome));
+                Assert.Contains("<a href=\"https://genshin.hoyoverse.com/ru/gift?code=BDDXLL2RKD9S\">BDDXLL2RKD9S</a>", Text(genshinWelcome));
+                Assert.DoesNotContain("game8.co", Text(genshinWelcome));
+                Assert.Contains("🌟 Камень Истока ×60", WebUtility.HtmlDecode(Text(genshinWelcome)));
                 Assert.DoesNotContain("THEWORLDSHELOVES", Text(genshinWelcome));
                 var starRailWelcome = MessageFor(starRail);
                 Assert.Equal(Other, ChatId(starRailWelcome));
-                Assert.Contains("https://hsr.hoyoverse.com/gift?code=AeonAha", Text(starRailWelcome));
+                Assert.Contains("<a href=\"https://hsr.hoyoverse.com/gift?code=AeonAha\">AeonAha</a>", Text(starRailWelcome));
+                Assert.DoesNotContain("game8.co", Text(starRailWelcome));
+                Assert.Contains("💎 Звёздный нефрит ×50", WebUtility.HtmlDecode(Text(starRailWelcome)));
                 var planetWelcome = Assert.Single(api.Calls, call => call.Method == "sendMessage" && Text(call).Contains("Petit Planet"));
                 var welcomeText = WebUtility.HtmlDecode(Text(planetWelcome));
                 var secondSource = PetitPlanet with { Id = "petit-planet-source2", SourceId = "source2", SourceName = "Second source" };
@@ -308,7 +318,7 @@ public sealed class TelegramInterfaceTests : IDisposable
 
                 var genshinNotice = MessageFor(genshin, skip: 5);
                 Assert.Equal(Owner, ChatId(genshinNotice));
-                Assert.Contains("https://genshin.hoyoverse.com/en/gift?code=GENSHINNEW2026", Text(genshinNotice));
+                Assert.Contains("https://genshin.hoyoverse.com/ru/gift?code=GENSHINNEW2026", Text(genshinNotice));
                 var starRailNotice = MessageFor(starRail, skip: 5);
                 Assert.Equal(Other, ChatId(starRailNotice));
                 Assert.Contains("https://hsr.hoyoverse.com/gift?code=StarRailNew2026", Text(starRailNotice));
@@ -768,6 +778,69 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal(1, api.Count("sendMessage"));
         Assert.Equal(0, api.Count("sendPhoto"));
         Assert.Empty(store.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
+    public void GenshinRewardsUseTheSameLabelsInAnotherSourceAndSavedCards()
+    {
+        var pair = PromoCodePair.GenshinImpactGame8 with
+        {
+            Id = "genshin-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/")
+        };
+        (string Name, string Label)[] rewards =
+        [
+            ("Primogem", "🌟 Камень Истока"),
+            ("Mora", "🪙 Мора"),
+            ("Fine Enhancement Ore", "⛏️ Превосходная руда усиления"),
+            ("Mystic Enhancement Ore", "💎 Волшебная руда усиления"),
+            ("Adventurer's Experience", "📘 Опыт искателя приключений"),
+            ("Hero's Wit", "📕 Опыт героя"),
+            ("Geode of Replication", "🔮 Жеода воссоздания"),
+            ("Bonus", "🎁 Bonus")
+        ];
+        var code = Code("ALPHA") with
+        {
+            Rewards = rewards.Select(item => new PromoCodeReward(item.Name, 1000, pair.SourceUrl, null)).ToArray()
+        };
+        var card = Assert.Single(TelegramCards.Render("Codes", pair, SubscriptionFormat.Text, [code]));
+        var saved = string.Join("\n", rewards.Select(item =>
+            $"{TelegramCards.Escape("🎁")} <a href=\"{pair.SourceUrl}\">{TelegramCards.Escape(item.Name + " ×1,000")}</a>"));
+        foreach (var html in new[] { card, TelegramCards.PrepareSavedHtml(pair, saved) })
+        {
+            Assert.DoesNotContain("<a ", html);
+            var text = WebUtility.HtmlDecode(html);
+            Assert.All(rewards, item => Assert.Contains($"{item.Label} ×1,000", text));
+        }
+    }
+
+    [Fact]
+    public void SavedGenshinCodeLinksToRussianRedemptionPage()
+    {
+        const string saved = "<a href=\"https://genshin.hoyoverse.com/en/gift?code=ALPHA\">ALPHA</a>";
+        Assert.Equal("<a href=\"https://genshin.hoyoverse.com/ru/gift?code=ALPHA\">ALPHA</a>",
+            TelegramCards.PrepareSavedHtml(PromoCodePair.GenshinImpactGame8, saved));
+    }
+
+    [Theory]
+    [InlineData("Stellar Jade", "💎 Звёздный нефрит")]
+    [InlineData("Stellar Jades", "💎 Звёздный нефрит")]
+    [InlineData("Fuel", "⛽ Топливо")]
+    [InlineData("Refined Aether", "🧪 Очищенный эфир")]
+    [InlineData("Traveler's Guide", "📖 Путеводитель путешественника")]
+    [InlineData("Credit", "🪙 Кредиты")]
+    [InlineData("Credits", "🪙 Кредиты")]
+    [InlineData("Bottled Soda", "🎁 Bottled Soda")]
+    public void StarRailRewardsAreLocalizedAcrossSourcesAndKeepOnlyTheRedemptionLink(string name, string label)
+    {
+        var pair = PromoCodePair.HonkaiStarRailGame8;
+        var link = $"<a href=\"{pair.GetRedemptionUrl("ALPHA")}\">ALPHA</a>";
+        var saved = $"{link}\n{TelegramCards.Escape("🎁")} <a href=\"https://game8.co/item\">{TelegramCards.Escape(name + " ×50")}</a>";
+        Assert.Equal($"{link}\n{label} ×50", WebUtility.HtmlDecode(TelegramCards.PrepareSavedHtml(pair, saved)));
+
+        var other = pair with { Id = "hsr-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/") };
+        var code = Code("ALPHA") with { Rewards = [new PromoCodeReward(name, 50, other.SourceUrl, null)] };
+        var card = Assert.Single(TelegramCards.Render("Codes", other, SubscriptionFormat.Link, [code]));
+        Assert.Contains($"{link}\n{label} ×50", WebUtility.HtmlDecode(card));
     }
 
     [Fact]

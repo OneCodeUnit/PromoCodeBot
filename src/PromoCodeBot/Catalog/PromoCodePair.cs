@@ -30,7 +30,7 @@ public sealed record PromoCodePair(
         SourceId: "game8",
         SourceName: "Game8",
         SourceUrl: new Uri("https://game8.co/games/Genshin-Impact/archives/304759"),
-        RedemptionUrlTemplate: "https://genshin.hoyoverse.com/en/gift?code={code}");
+        RedemptionUrlTemplate: "https://genshin.hoyoverse.com/ru/gift?code={code}");
 
     public static PromoCodePair HonkaiStarRailGame8 { get; } = new(
         Id: "honkai-star-rail-game8",

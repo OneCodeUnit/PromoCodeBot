@@ -247,7 +247,9 @@ internal sealed class TelegramUpdateHandler(
     private Task ShowCodesAsync(ChatTarget target, string action, PromoCodePair pair, string back, int page = 0)
     {
         var format = store.GetSubscriptions(target.Id).FirstOrDefault(subscription => subscription.PairId == pair.Id)?.Format
-            ?? SubscriptionFormat.Text;
+            ?? (pair.GameName == PromoCodePair.GenshinImpactGame8.GameName ||
+                pair.GameName == PromoCodePair.HonkaiStarRailGame8.GameName
+                ? SubscriptionFormat.Link : SubscriptionFormat.Text);
         var name = PairLabel(pair);
         var backButton = action == "codes" ? Button("В главное меню", "menu") : Button("Назад", back);
         if (action == "codes")

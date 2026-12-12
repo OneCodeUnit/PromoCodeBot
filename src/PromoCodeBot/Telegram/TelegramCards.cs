@@ -30,6 +30,26 @@ internal static class TelegramCards
         ["Ether Plating Agent"] = ("Эфирное покрытие", "✨"),
         ["Crystallized Plating Agent"] = ("Кристаллическое покрытие", "💎")
     };
+    private static readonly Dictionary<string, (string Name, string Emoji)> GenshinRewards = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Primogem"] = ("Камень Истока", "🌟"),
+        ["Mora"] = ("Мора", "🪙"),
+        ["Fine Enhancement Ore"] = ("Превосходная руда усиления", "⛏️"),
+        ["Mystic Enhancement Ore"] = ("Волшебная руда усиления", "💎"),
+        ["Adventurer's Experience"] = ("Опыт искателя приключений", "📘"),
+        ["Hero's Wit"] = ("Опыт героя", "📕"),
+        ["Geode of Replication"] = ("Жеода воссоздания", "🔮")
+    };
+    private static readonly Dictionary<string, (string Name, string Emoji)> StarRailRewards = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Stellar Jade"] = ("Звёздный нефрит", "💎"),
+        ["Stellar Jades"] = ("Звёздный нефрит", "💎"),
+        ["Fuel"] = ("Топливо", "⛽"),
+        ["Refined Aether"] = ("Очищенный эфир", "🧪"),
+        ["Traveler's Guide"] = ("Путеводитель путешественника", "📖"),
+        ["Credit"] = ("Кредиты", "🪙"),
+        ["Credits"] = ("Кредиты", "🪙")
+    };
     private static readonly Dictionary<string, (string Name, string Emoji)> PetitPlanetRewards = new(StringComparer.OrdinalIgnoreCase)
     {
         ["Quartz"] = ("Кварц", "💎"),
@@ -208,12 +228,11 @@ internal static class TelegramCards
         }
 
         var rewardLabels = GetRewardLabels(pair);
-        var isZzz = IsZzz(pair);
         foreach (var reward in code.Rewards)
         {
             var (name, emoji) = rewardLabels is not null && rewardLabels.TryGetValue(reward.Name, out var localized)
                 ? localized : (reward.Name, "🎁");
-            var linkToReward = !isZzz && IsRewardUrl(pair, reward.Url) ? reward.Url : null;
+            var linkToReward = IsRewardUrl(pair, reward.Url) ? reward.Url : null;
             result.Add([new($"{emoji} "), new((reward with { Name = name }).DisplayText, Link: linkToReward)]);
         }
         if (!string.IsNullOrWhiteSpace(code.Note))
@@ -224,19 +243,30 @@ internal static class TelegramCards
         return result;
     }
 
-    private static bool IsZzz(PromoCodePair pair) => pair.GameName == PromoCodePair.ZenlessZoneZeroGame8.GameName;
-
     private static Dictionary<string, (string Name, string Emoji)>? GetRewardLabels(PromoCodePair pair)
     {
-        if (IsZzz(pair))
+        if (pair.GameName == PromoCodePair.ZenlessZoneZeroGame8.GameName)
         {
             return ZzzRewards;
+        }
+
+        if (pair.GameName == PromoCodePair.GenshinImpactGame8.GameName)
+        {
+            return GenshinRewards;
+        }
+
+        if (pair.GameName == PromoCodePair.HonkaiStarRailGame8.GameName)
+        {
+            return StarRailRewards;
         }
 
         return pair.GameName == PromoCodePair.PetitPlanetGame8.GameName ? PetitPlanetRewards : null;
     }
 
     private static bool IsRewardUrl(PromoCodePair pair, Uri? uri) =>
+        pair.GameName != PromoCodePair.ZenlessZoneZeroGame8.GameName &&
+        pair.GameName != PromoCodePair.GenshinImpactGame8.GameName &&
+        pair.GameName != PromoCodePair.HonkaiStarRailGame8.GameName &&
         uri is { IsAbsoluteUri: true, Scheme: "https", UserInfo.Length: 0, IsDefaultPort: true } &&
         uri.IdnHost.Equals(pair.SourceUrl.IdnHost, StringComparison.OrdinalIgnoreCase) && FitsLink(uri);
 
@@ -256,33 +286,42 @@ internal static class TelegramCards
     // У старых карточек английская строка награды начинается с одного из этих эмодзи.
     private static readonly Regex SavedReward = new(
         $"^(?:{string.Join("|", new[] { "🌈", "🪙", "📘", "🔋", "🤖", "🎁" }.Select(Escape))}) " +
-        "(?<open><a href=\"[^\"]*\">)?(?<name>[A-Za-z -]+)" +
+        "(?<open><a href=\"[^\"]*\">)?(?<name>(?:[A-Za-z '-]|&#39;)+)" +
         $"(?<quantity>{Escape(" ×")}[0-9,]+)(?<close></a>)?$",
         RegexOptions.Multiline | RegexOptions.NonBacktracking);
 
     /// <summary>Применяет правила отображения к сохранённым частям рассылки.</summary>
     public static string PrepareSavedHtml(PromoCodePair pair, string html)
     {
-        var isZzz = IsZzz(pair);
         var filtered = SavedAnchor.Replace(html, match =>
         {
             var href = WebUtility.HtmlDecode(match.Groups[1].Value);
             var label = match.Groups[2].Value;
-            if (!isZzz && Uri.TryCreate(href, UriKind.Absolute, out var url) && IsRewardUrl(pair, url))
+            if (Uri.TryCreate(href, UriKind.Absolute, out var url) && IsRewardUrl(pair, url))
             {
                 return match.Value;
             }
 
             var code = WebUtility.HtmlDecode(label);
-            return code.Length > 0 && code.All(char.IsAsciiLetterOrDigit) &&
-                RedemptionLink(pair, code)?.AbsoluteUri == href ? match.Value : label;
+            if (code.Length == 0 || !code.All(char.IsAsciiLetterOrDigit) || RedemptionLink(pair, code) is not { } link)
+            {
+                return label;
+            }
+
+            // Старые рассылки Genshin содержат английский адрес активации.
+            if (pair.Id == PromoCodePair.GenshinImpactGame8.Id && href == $"https://genshin.hoyoverse.com/en/gift?code={code}")
+            {
+                return $"<a href=\"{Escape(link.AbsoluteUri)}\">{label}</a>";
+            }
+
+            return link.AbsoluteUri == href ? match.Value : label;
         });
 
         var rewardLabels = GetRewardLabels(pair);
         if (rewardLabels is not null)
         {
             var localized = SavedReward.Replace(filtered, match =>
-                rewardLabels.TryGetValue(match.Groups["name"].Value, out var reward)
+                rewardLabels.TryGetValue(WebUtility.HtmlDecode(match.Groups["name"].Value), out var reward)
                     ? $"{Escape(reward.Emoji)} {match.Groups["open"].Value}{Escape(reward.Name)}{match.Groups["quantity"].Value}{match.Groups["close"].Value}"
                     : match.Value);
             if (localized != filtered && Encoding.UTF8.GetByteCount(localized) <= HtmlByteLimit &&
