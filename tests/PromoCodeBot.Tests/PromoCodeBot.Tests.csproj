@@ -6,7 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.v3.mtp-off" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="../../src/PromoCodeBot/PromoCodeBot.csproj" />
     <None Include="../Fixtures/Game8/*.html" Link="Fixtures/Game8/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

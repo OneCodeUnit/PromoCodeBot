@@ -94,15 +94,25 @@ docker compose -f compose.yaml -f compose.caddy.yaml logs --tail=100 bot
 
 ## Разработка
 
-Для сборки и тестов нужен SDK .NET 11. Исходный код находится в `src/PromoCodeBot`, тесты — в `tests/PromoCodeBot.Tests`.
+Для сборки и тестов установите SDK .NET 11. Проект использует `net11.0`, а `dotnet` выбирает установленный SDK без `global.json`. Команды работают в Windows и Linux. Тесты используют xUnit v3 версии 4 и адаптер VSTest для `dotnet test`.
 
 ```sh
-dotnet test -c Release
+dotnet build -c Release
+dotnet test -c Release --no-build
+dotnet package list --include-transitive --no-restore
 ```
 
 В VS Code доступны профили **PromoCodeBot: без Telegram** и **PromoCodeBot: с Telegram (.env)**. Оба используют базу `.local/data/promocodebot.db`. Перед первым запуском создайте каталог `.local/secrets` и запишите отдельный случайный ключ в файл `.local/secrets/database-key`. Для профиля с Telegram укажите токен в `.env`.
 
 При запуске вне VS Code и Docker задайте `Storage__DatabaseKeyFile` с путём к файлу ключа и `Storage__DatabasePath` с путём к базе в доступном для записи каталоге. Чтобы подключить Telegram, задайте `Telegram__Token`.
+
+### Сборка контейнера и CI
+
+Версии NuGet заданы централизованно в `Directory.Packages.props` и плавают в пределах совместимой основной версии. В CI предупреждения `NU1900`, `NU1903` и `NU1904` прерывают сборку.
+
+Docker использует `mcr.microsoft.com/dotnet/sdk:latest` для публикации приложения под `linux-x64` и `mcr.microsoft.com/dotnet/runtime:11.0` для запуска готовой DLL. Compose и CI используют `linux/amd64`. При локальной сборке Docker переиспользует слой с восстановленными пакетами при изменениях в исходниках. Для принудительного обновления пакетов в образе добавьте `--no-cache-filter publish` к `docker buildx build`.
+
+CI передаёт в Docker хеш списка разрешённых пакетов приложения для `linux-x64`, включая транзитивные. Если версии меняются, BuildKit заново выполняет восстановление. Слои сохраняются в кэше GitHub Actions. CI загружает собранный образ в локальный Docker и проверяет запуск без root, запись в `/app/data` и шифрование SQLite без доступа к сети. Для релизного тега проверенный образ передаётся между заданиями через артефакт и публикуется с тегами версии и `sha-<commit>`. Тег `latest` получает старшая опубликованная стабильная версия.
 
 ## Лицензия
 
