@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -47,8 +48,8 @@ public sealed class TelegramInterfaceTests : IDisposable
         var database = new SqliteDatabase(path, DatabaseKey);
         database.Initialize(Moscow, Pairs);
         store = new PromoCodeStore(database, clock, Moscow);
-        http = new HttpClient(api);
-        bot = new TelegramBotClient(new TelegramBotClientOptions("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi") { RetryCount = 0 }, http);
+        http = new HttpClient(api) { Timeout = TimeSpan.FromSeconds(110) };
+        bot = new TelegramApiClient("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi", http);
         updates = new TelegramUpdateHandler(bot, new TelegramMessages(bot), store, Pairs, Moscow);
     }
 
@@ -1346,10 +1347,14 @@ public sealed class TelegramInterfaceTests : IDisposable
         cancellation.CancelAfter(TimeSpan.FromSeconds(10));
         api.ReturnStartFromPolling = true;
         api.FailFirstGetMe = true;
-        using var worker = new TelegramWorker(bot, updates, clock, NullLogger<TelegramWorker>.Instance);
+        var timerClock = new TimerClock(clock.Now);
+        using var worker = new TelegramWorker(bot, updates, timerClock, NullLogger<TelegramWorker>.Instance);
         await worker.StartAsync(cancellation.Token);
         try
         {
+            var retry = await timerClock.Timers.Reader.ReadAsync(cancellation.Token);
+            Assert.Equal(TimeSpan.FromSeconds(2), retry.DueAfter);
+            retry.Fire();
             await api.SecondPoll.Task.WaitAsync(cancellation.Token);
             Assert.Equal(2, api.Count("getMe"));
             var commands = api.Last("setMyCommands").Payload.GetProperty("commands").EnumerateArray()
@@ -1357,7 +1362,10 @@ public sealed class TelegramInterfaceTests : IDisposable
             Assert.Equal(["start", "subscribe", "subscriptions", "unsubscribe", "codes", "new", "notifications"], commands);
             Assert.Equal("all_private_chats", api.Last("setMyCommands").Payload.GetProperty("scope").GetProperty("type").GetString());
             Assert.False(api.Last("deleteWebhook").Payload.TryGetProperty("drop_pending_updates", out var drop) && drop.GetBoolean());
-            var allowed = api.Calls.First(call => call.Method == "getUpdates").Payload.GetProperty("allowed_updates").EnumerateArray()
+            var requests = api.Calls.Where(call => call.Method == "getUpdates").ToArray();
+            Assert.All(requests, call => Assert.Equal(30, call.Payload.GetProperty("timeout").GetInt32()));
+            Assert.Equal(110, http.Timeout.TotalSeconds);
+            var allowed = requests[0].Payload.GetProperty("allowed_updates").EnumerateArray()
                 .Select(update => update.GetString());
             Assert.Equal(["message", "callback_query"], allowed);
             Assert.Contains("subscribe", Buttons(api.Last("sendMessage")));
@@ -1366,6 +1374,68 @@ public sealed class TelegramInterfaceTests : IDisposable
         {
             await worker.StopAsync(TestContext.Current.CancellationToken);
         }
+    }
+
+    [Theory]
+    [InlineData("reset", "ConnectionReset")]
+    [InlineData("timeout", "TimeoutException")]
+    [InlineData("gateway", "HTTP 502")]
+    [InlineData("throttled", "API 429")]
+    [InlineData("send", "NameResolutionError")]
+    public async Task WorkerLogsTheCauseWithoutSecretsAndContinuesPolling(string problem, string expected)
+    {
+        const string sensitive = "private-response 9000000001 https://api.telegram.org/bot123456789:secret/getUpdates";
+        api.ReturnStartFromPolling = true;
+        if (problem == "send")
+        {
+            api.OverrideSend = _ => throw new HttpRequestException(HttpRequestError.NameResolutionError, sensitive);
+        }
+        else
+        {
+            api.FirstPoll = () => problem switch
+            {
+                "reset" => throw new HttpRequestException(HttpRequestError.ConnectionError, sensitive,
+                    new SocketException((int)SocketError.ConnectionReset)),
+                "timeout" => throw new TaskCanceledException(sensitive, new TimeoutException(sensitive)),
+                "gateway" => FakeApi.Reply(HttpStatusCode.BadGateway, $"<html>{sensitive}</html>"),
+                _ => FakeApi.Reply(HttpStatusCode.TooManyRequests, JsonSerializer.Serialize(new
+                {
+                    ok = false, error_code = 429, description = sensitive, parameters = new { retry_after = 3 }
+                }))
+            };
+        }
+
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cancellation.CancelAfter(TimeSpan.FromSeconds(10));
+        var sink = new TestLogSink();
+        using var serilog = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        using var factory = LoggerFactory.Create(logging => logging.AddSerilog(serilog));
+        var timerClock = new TimerClock(clock.Now);
+        using var worker = new TelegramWorker(bot, updates, timerClock, factory.CreateLogger<TelegramWorker>());
+        await worker.StartAsync(cancellation.Token);
+        try
+        {
+            var retry = await timerClock.Timers.Reader.ReadAsync(cancellation.Token);
+            Assert.Equal(TimeSpan.FromSeconds(problem == "throttled" ? 3 : 2), retry.DueAfter);
+            retry.Fire();
+            await api.SecondPoll.Task.WaitAsync(cancellation.Token);
+        }
+        finally
+        {
+            await worker.StopAsync(TestContext.Current.CancellationToken);
+        }
+
+        var warning = Assert.Single(sink.Messages);
+        Assert.Contains(problem == "send" ? "HandleUpdateError" : "PollingError", warning);
+        Assert.Contains(problem == "send" ? "sendMessage after" : "getUpdates after", warning);
+        Assert.Contains(expected, warning);
+        Assert.Contains(problem == "throttled" ? "Resuming in 3 s" : "Resuming in 2 s", warning);
+        Assert.DoesNotContain("private-response", warning);
+        Assert.DoesNotContain("123456789:", warning);
+        Assert.DoesNotContain("9000000001", warning);
+        Assert.DoesNotContain("api.telegram.org", warning);
+        Assert.Equal(1, api.Count("getMe"));
+        Assert.Equal(2, api.Count("getUpdates"));
     }
 
     [Theory]
@@ -1517,6 +1587,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         public bool FailFirstGetMe { get; set; }
         public (string Method, HttpStatusCode Status)? AuthorizationFailure { get; set; }
         public bool ReturnStartFromPolling { get; set; }
+        public Func<HttpResponseMessage>? FirstPoll { get; set; }
         public TaskCompletionSource SecondPoll { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int polls;
         private string? lastEdit;
@@ -1578,7 +1649,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             {
                 if (Interlocked.Increment(ref polls) == 1)
                 {
-                    return Reply(HttpStatusCode.OK, """
+                    return FirstPoll?.Invoke() ?? Reply(HttpStatusCode.OK, """
                         {"ok":true,"result":[{"update_id":1,"message":{"message_id":1,"chat":{"id":9000000001,"type":"private"},"date":1796634000,"text":"/start"}}]}
                         """);
                 }

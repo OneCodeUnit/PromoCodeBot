@@ -131,8 +131,8 @@ internal sealed class TelegramDeliveryWorker(
             var seconds = Math.Min(300, 5 * (1 << Math.Min(part.Failures, 6)));
             var retryAt = attemptedAt.AddSeconds(seconds);
             store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval);
-            logger.LogWarning("Telegram promo code notification {PlanId} for {PairId} will retry at {RetryAt:O} after {ErrorType}.",
-                part.PlanId, pair.Id, retryAt, exception.GetType().Name);
+            logger.LogWarning("Telegram promo code notification {PlanId} for {PairId} will retry at {RetryAt:O} after {Failure}.",
+                part.PlanId, pair.Id, retryAt, TelegramApiClient.DescribeFailure(exception));
         }
 
         return timeProvider.GetUtcNow();

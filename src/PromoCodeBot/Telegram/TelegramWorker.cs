@@ -27,6 +27,7 @@ internal sealed class TelegramWorker(
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            var stage = "startup";
             try
             {
                 var identity = await bot.GetMe(stoppingToken);
@@ -40,8 +41,9 @@ internal sealed class TelegramWorker(
                             throw exception;
                         }
 
-                        return ReportAndWaitAsync(exception, token);
+                        return ReportAndWaitAsync(exception, source.ToString(), token);
                     });
+                stage = "receive";
                 await bot.ReceiveAsync(handler,
                     new ReceiverOptions { AllowedUpdates = [UpdateType.Message, UpdateType.CallbackQuery] }, stoppingToken);
                 return;
@@ -57,16 +59,17 @@ internal sealed class TelegramWorker(
             }
             catch (Exception exception) when (exception is HttpRequestException or RequestException or OperationCanceledException)
             {
-                await ReportAndWaitAsync(exception, stoppingToken);
+                await ReportAndWaitAsync(exception, stage, stoppingToken);
             }
         }
     }
 
-    private Task ReportAndWaitAsync(Exception exception, CancellationToken token)
+    private Task ReportAndWaitAsync(Exception exception, string stage, CancellationToken token)
     {
-        var api = exception as ApiRequestException;
-        logger.LogWarning("Telegram request or update failed ({ErrorType}, API status {Status}).",
-            exception.GetType().Name, api?.ErrorCode);
-        return Task.Delay(TimeSpan.FromSeconds(Math.Max(2, api?.Parameters?.RetryAfter ?? 0)), timeProvider, token);
+        token.ThrowIfCancellationRequested();
+        var delay = Math.Max(2, (exception as ApiRequestException)?.Parameters?.RetryAfter ?? 0);
+        logger.LogWarning("Telegram {Stage} failed ({Failure}). Resuming in {DelaySeconds} s.",
+            stage, TelegramApiClient.DescribeFailure(exception), delay);
+        return Task.Delay(TimeSpan.FromSeconds(delay), timeProvider, token);
     }
 }

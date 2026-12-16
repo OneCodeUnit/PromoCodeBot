@@ -64,8 +64,7 @@ internal static class BotHost
         if ((config["Telegram:Token"] ?? config["TELEGRAM_BOT_TOKEN"]) is { } token && !string.IsNullOrWhiteSpace(token))
         {
             builder.Services.AddHttpClient("Telegram", client => client.Timeout = TimeSpan.FromSeconds(110)).RemoveAllLoggers();
-            builder.Services.AddSingleton<ITelegramBotClient>(services => new TelegramBotClient(
-                new TelegramBotClientOptions(token.Trim()) { RetryCount = 0 },
+            builder.Services.AddSingleton<ITelegramBotClient>(services => new TelegramApiClient(token.Trim(),
                 services.GetRequiredService<IHttpClientFactory>().CreateClient("Telegram")));
             builder.Services.AddSingleton<TelegramMessages>();
             builder.Services.AddSingleton<TelegramUpdateHandler>();
