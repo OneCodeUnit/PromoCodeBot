@@ -23,6 +23,59 @@ public sealed class Game8PageClientTests
     }
 
     [Fact]
+    public async Task ConcurrentCallsWaitOneSecondFromCompletionEvenAfterAnError()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(5));
+        var clock = new TimerClock(DateTimeOffset.UnixEpoch);
+        var handler = new QueuedHandler();
+        using var http = new HttpClient(handler);
+        var client = new Game8PageClient(http, clock);
+
+        var first = client.GetHtmlAsync(Pair, stop.Token);
+        var second = client.GetHtmlAsync(PromoCodePair.PetitPlanetGame8, stop.Token);
+        clock.Now = clock.Now.AddSeconds(3);
+        Assert.Equal([Pair.SourceUrl], handler.Requests);
+        Assert.False(clock.Timers.Reader.TryRead(out _));
+
+        handler.FirstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        await Assert.ThrowsAsync<HttpRequestException>(() => first);
+        var pause = await clock.Timers.Reader.ReadAsync(stop.Token);
+        Assert.Equal(TimeSpan.FromSeconds(1), pause.DueAfter);
+        Assert.Equal([Pair.SourceUrl], handler.Requests);
+        clock.Now += pause.DueAfter;
+        pause.Fire();
+        Assert.Equal("ok", await second.WaitAsync(stop.Token));
+        Assert.Equal([Pair.SourceUrl, PromoCodePair.PetitPlanetGame8.SourceUrl], handler.Requests);
+    }
+
+    [Fact]
+    public async Task CancelledWaitDoesNotSendARequestOrRestartTheInterval()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(5));
+        var clock = new TimerClock(DateTimeOffset.UnixEpoch);
+        var handler = new QueuedHandler();
+        using var http = new HttpClient(handler);
+        var client = new Game8PageClient(http, clock);
+        handler.FirstResponse.SetResult(QueuedHandler.Success());
+        await client.GetHtmlAsync(Pair, stop.Token);
+
+        clock.Now = clock.Now.AddMilliseconds(350);
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        var waiting = client.GetHtmlAsync(PromoCodePair.PetitPlanetGame8, cancelled.Token);
+        var pause = await clock.Timers.Reader.ReadAsync(stop.Token);
+        Assert.Equal(TimeSpan.FromMilliseconds(650), pause.DueAfter);
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+
+        clock.Now += pause.DueAfter;
+        Assert.Equal("ok", await client.GetHtmlAsync(PromoCodePair.GenshinImpactGame8, stop.Token));
+        Assert.Equal([Pair.SourceUrl, PromoCodePair.GenshinImpactGame8.SourceUrl], handler.Requests);
+        Assert.False(clock.Timers.Reader.TryRead(out _));
+    }
+
+    [Fact]
     public async Task RejectsAcceptedResponseWithEmptyBody()
     {
         using var httpClient = CreateClient(HttpStatusCode.Accepted, "");
@@ -49,6 +102,24 @@ public sealed class Game8PageClientTests
         {
             Content = new StringContent(body, Encoding.UTF8, mediaType)
         }));
+
+    private sealed class QueuedHandler : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = [];
+        public TaskCompletionSource<HttpResponseMessage> FirstResponse { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri!);
+            return Requests.Count == 1 ? FirstResponse.Task.WaitAsync(cancellationToken) : Task.FromResult(Success());
+        }
+
+        public static HttpResponseMessage Success() => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("ok", Encoding.UTF8, "text/html")
+        };
+    }
 
     private sealed class StubHandler(HttpResponseMessage response) : HttpMessageHandler
     {

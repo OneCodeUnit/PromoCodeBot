@@ -37,15 +37,22 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         var storage = new PromoCodeStore(database, timerClock, Moscow);
         var schedule = new DailyCheckSchedule(new TimeOnly(9, 0), Moscow,
             (pairId, _) => pairId == Pair.Id ? TimeSpan.Zero : TimeSpan.FromMinutes(30));
-        var check = new ScheduledPromoCodeCheck([new Game8Source(new Game8PageClient(client), new Game8PageParser())],
+        var check = new ScheduledPromoCodeCheck([new Game8Source(new Game8PageClient(client, timerClock), new Game8PageParser())],
             storage, schedule, timerClock, NullLogger<ScheduledPromoCodeCheck>.Instance);
         using var worker = new Worker(check, [Pair, PetitPlanet], timerClock);
 
         await worker.StartAsync(timeout.Token);
         try
         {
+            var betweenGames = await timerClock.Timers.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(TimeSpan.FromSeconds(1), betweenGames.DueAfter);
+            Assert.Equal([Pair.SourceUrl], handler.Requests);
+            Assert.Null(storage.GetLatestCheck(PetitPlanet.Id));
+            timerClock.Now += betweenGames.DueAfter;
+            betweenGames.Fire();
+
             var firstWait = await timerClock.Timers.Reader.ReadAsync(timeout.Token);
-            Assert.Equal(Utc(8, 6) - clock.Now, firstWait.DueAfter);
+            Assert.Equal(Utc(8, 6) - timerClock.Now, firstWait.DueAfter);
             Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl], handler.Requests);
 
             timerClock.Now = Utc(8, 6).AddMinutes(-1);

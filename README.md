@@ -20,7 +20,9 @@ Telegram-бот для промокодов **Zenless Zone Zero**, **Petit Plane
 | `/notifications` | Задаёт час доставки для всех подписок чата. Часовой пояс указан в меню. |
 | `/unsubscribe` | Позволяет отменить подписку или удалить данные чата из базы бота. |
 
-Бот проверяет Game8 раз в день. В режиме **Сразу** новые коды отправляются после того, как бот их найдёт. Для доставки в удобное время выберите целый час в меню `/notifications`.
+Бот проверяет Game8 раз в день для каждой игры. Страницы загружаются по очереди. После завершения каждого запроса к Game8, в том числе неудачного, бот выдерживает паузу не менее секунды перед следующим запросом.
+
+В режиме **Сразу** новые коды отправляются после того, как бот их найдёт. Для доставки в удобное время выберите целый час в меню `/notifications`.
 
 Страницы источника · [Zenless Zone Zero](https://game8.co/games/Zenless-Zone-Zero/archives/435683) · [Petit Planet](https://game8.co/games/Petit-Planet/archives/636577) · [Genshin Impact](https://game8.co/games/Genshin-Impact/archives/304759) · [Honkai: Star Rail](https://game8.co/games/Honkai-Star-Rail/archives/410296)
 
