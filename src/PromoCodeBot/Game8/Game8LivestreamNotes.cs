@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using PromoCodeBot.Catalog;
@@ -10,8 +9,6 @@ internal static class Game8LivestreamNotes
     private const RegexOptions TextOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private const string ExpiryWording =
         @"(?:expir(?:e[sd]?|ation(?: date| time)?)|(?:valid|redeemable|available|redeemed|used) (?:through|until))";
-    private static readonly string[] DateFormats = ["MMMM d, yyyy", "MMMM dd, yyyy", "MMM d, yyyy", "MMM dd, yyyy"];
-    private static readonly string[] TimeFormats = ["h:mm tt", "hh:mm tt", "H:mm", "HH:mm"];
 
     public static (string Note, DateTimeOffset Deadline) ReadSharedDeadline(IElement[] chapter)
     {
@@ -25,7 +22,7 @@ internal static class Game8LivestreamNotes
             var fields = Regex.Match(notes[0],
                 @"\b(?<date>[A-Za-z]+ [0-9]{1,2}, [0-9]{4}) at (?<time>[0-9]{1,2}:[0-9]{2}(?: [AP]M)?)\s*\(?(?<zone>UTC(?:\s*[+-][0-9]{1,2}(?::[0-9]{2})?)?)\)?[.!]?\z",
                 TextOptions);
-            if (fields.Success && TryReadDeadline(fields.Groups["date"].Value,
+            if (fields.Success && Game8Deadline.TryParse(fields.Groups["date"].Value,
                 $"{fields.Groups["time"].Value} ({fields.Groups["zone"].Value})", out var deadline))
             {
                 return (notes[0], deadline);
@@ -47,6 +44,11 @@ internal static class Game8LivestreamNotes
         }
 
         var deadlines = new HashSet<DateTimeOffset>();
+        if (code.ExpiresAt is { } expiry)
+        {
+            deadlines.Add(expiry);
+        }
+
         var texts = new List<string>(paragraphs.Length);
         var declaredExpired = false;
         foreach (var paragraph in paragraphs)
@@ -88,55 +90,10 @@ internal static class Game8LivestreamNotes
             var dateField = fields[index];
             var introduction = dateField.PreviousSibling?.TextContent ?? "";
             if (Regex.IsMatch(introduction.TrimEnd(), $@"\b{ExpiryWording}(?:\s+(?:on|at|is))*\s*:?\z", TextOptions) &&
-                TryReadDeadline(Game8PageParser.ReadText(dateField), Game8PageParser.ReadText(fields[index + 1]), out var deadline))
+                Game8Deadline.TryParse(Game8PageParser.ReadText(dateField), Game8PageParser.ReadText(fields[index + 1]), out var deadline))
             {
                 yield return deadline;
             }
         }
-    }
-
-    private static bool TryReadDeadline(string dateField, string timeField, out DateTimeOffset deadline)
-    {
-        deadline = default;
-        if (!DateOnly.TryParseExact(dateField, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ||
-            !TryReadTime(timeField, out var time, out var offset))
-        {
-            return false;
-        }
-
-        var local = date.ToDateTime(time);
-        var utcTicks = local.Ticks - offset.Ticks;
-        if (utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks)
-        {
-            return false;
-        }
-
-        deadline = new DateTimeOffset(local, offset);
-        return true;
-    }
-
-    private static bool TryReadTime(string field, out TimeOnly time, out TimeSpan offset)
-    {
-        time = default;
-        offset = TimeSpan.Zero;
-        var match = Regex.Match(field,
-            @"\A(?<time>.+?)\s*\(UTC\s*(?:(?<sign>[+-])(?<hour>[0-9]{1,2})(?::(?<minute>[0-9]{2}))?)?\)\z",
-            TextOptions);
-        if (!match.Success || !TimeOnly.TryParseExact(match.Groups["time"].Value, TimeFormats,
-                CultureInfo.InvariantCulture, DateTimeStyles.None, out time))
-        {
-            return false;
-        }
-
-        _ = int.TryParse(match.Groups["hour"].Value, CultureInfo.InvariantCulture, out var hours);
-        _ = int.TryParse(match.Groups["minute"].Value, CultureInfo.InvariantCulture, out var minutes);
-        if (hours > 14 || minutes >= 60 || (hours == 14 && minutes != 0))
-        {
-            return false;
-        }
-
-        var totalMinutes = hours * 60 + minutes;
-        offset = TimeSpan.FromMinutes(match.Groups["sign"].Value == "-" ? -totalMinutes : totalMinutes);
-        return true;
     }
 }

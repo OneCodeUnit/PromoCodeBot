@@ -104,6 +104,122 @@ public sealed class Game8PageParserTests
     }
 
     [Fact]
+    public async Task PetitPlanetReadsAddedDatesAndIndividualDeadlinesFromTheSameCell()
+    {
+        var snapshot = parser.Parse(await ReadFixture("petit-planet-expiry.html"), PetitPlanet);
+
+        Assert.Equal(["PTPLCOZYGIFT", "8BPTGJZNWM8Z", "PTPL1204LIFE3"], snapshot.Codes.Select(code => code.Key));
+        AssertPetitPlanetCode(snapshot.Codes[0], "12-11", "Curio Sea Whistle ×5");
+        AssertPetitPlanetCode(snapshot.Codes[1], "12-11", "Dough ×50");
+        AssertPetitPlanetCode(snapshot.Codes[2], "12-08", "Quartz ×3");
+        Assert.Equal(new DateTimeOffset(2027, 1, 5, 23, 59, 0, TimeSpan.FromHours(8)), snapshot.Codes[0].ExpiresAt);
+        Assert.Equal(TimeSpan.FromHours(8), snapshot.Codes[0].ExpiresAt?.Offset);
+        Assert.Equal(new DateTimeOffset(2026, 12, 17, 15, 59, 0, TimeSpan.Zero), snapshot.Codes[1].ExpiresAt);
+        Assert.Null(snapshot.Codes[2].ExpiresAt);
+    }
+
+    [Theory]
+    [InlineData("<h2>Petit Planet gift codes for version 2.0</h2>")]
+    [InlineData("<h2>Petit Planet</h2><h4>Currently working gifts</h4>")]
+    [InlineData("<h2>Latest codes</h2><h3>What works in Petit Planet today?</h3>")]
+    public void PetitPlanetFindsTheCodesTableAcrossHeadingChanges(string headings)
+    {
+        var html = PetitPlanetPage(PetitPlanetRow("ALPHA"));
+        var start = html.IndexOf("<h2>", StringComparison.Ordinal);
+        var end = html.IndexOf("<table>", StringComparison.Ordinal);
+        html = html[..start] + headings + "<table><tr><td>Event</td></tr></table>" + html[end..];
+
+        Assert.Equal("ALPHA", Assert.Single(parser.Parse(html, PetitPlanet).Codes).Key);
+    }
+
+    [Theory]
+    [InlineData("Unknown <b>Expiry</b>: Unknown")]
+    [InlineData("2/29/2027 23:59 (UTC+8)")]
+    [InlineData("12/17/2026 23:59")]
+    [InlineData("1/5/2027 23:59 (UTC+15)")]
+    [InlineData("")]
+    public void PetitPlanetRejectsAmbiguousOrUnreadableExpiry(string expiry)
+    {
+        var html = PetitPlanetPage(PetitPlanetRow("ALPHA", $"<b>Date Added</b>: 12/1<br><b>Expiry</b>: {expiry}"));
+        var exception = Assert.Throws<InvalidDataException>(() => parser.Parse(html, PetitPlanet));
+        Assert.Contains("Active table row 1", exception.Message);
+        Assert.Contains("expiry", exception.Message);
+    }
+
+    [Fact]
+    public async Task GameSpecificRedemptionLinksIdentifyTheGameWhenBothHeadingsAreGeneric()
+    {
+        var source = await ReadFixture("petit-planet-expiry.html");
+        var html = source.Replace("All Active Petit Planet Codes (December 2026)", "This month's gifts", StringComparison.Ordinal)
+            .Replace("List of Working Redeem Codes", "Still available", StringComparison.Ordinal);
+
+        Assert.Equal(3, parser.Parse(html, PetitPlanet).Codes.Count);
+        Assert.Throws<InvalidDataException>(() => parser.Parse(html, PromoCodePair.GenshinImpactGame8));
+    }
+
+    [Theory]
+    [InlineData("genshin-impact-codes.html", "Genshin Impact Codes", "Latest Redeem Codes", 8)]
+    [InlineData("honkai-star-rail-codes.html", "Active Redeem Codes for December 2026", "New HSR Codes in December 2026", 7)]
+    [InlineData("zzz-codes.html", "Active Zenless Zone Zero Code (December 2026)", "All ZZZ Codes for 3.4 December 2026", 8)]
+    public async Task ActiveTableDiscoveryAlsoHandlesRenamedSectionsForOtherGames(
+        string fixture, string chapter, string subheading, int count)
+    {
+        var pair = fixture switch
+        {
+            "genshin-impact-codes.html" => PromoCodePair.GenshinImpactGame8,
+            "honkai-star-rail-codes.html" => PromoCodePair.HonkaiStarRailGame8,
+            _ => Zzz
+        };
+        var html = (await ReadFixture(fixture))
+            .Replace(chapter, $"Working codes for {pair.GameName}", StringComparison.Ordinal)
+            .Replace(subheading, "All gifts this month", StringComparison.Ordinal);
+
+        Assert.Equal(count, parser.Parse(html, pair).Codes.Count);
+    }
+
+    [Theory]
+    [InlineData("Expired Codes")]
+    [InlineData("Archived Codes")]
+    [InlineData("Inactive Codes")]
+    [InlineData("Special Program Gift Codes")]
+    [InlineData("Upcoming Codes")]
+    public void PetitPlanetNeverUsesAnUnrelatedTableAsTheOnlyActiveTable(string title)
+    {
+        var html = PetitPlanetPage(PetitPlanetRow("OLD")).Replace("All Active Redeem Codes", title, StringComparison.Ordinal);
+        Assert.Throws<InvalidDataException>(() => parser.Parse(html, PetitPlanet));
+    }
+
+    [Fact]
+    public void PetitPlanetRejectsExtraCodeTablesEvenWhenALivestreamIsRecognized()
+    {
+        var stream = PetitPlanetStreamHeading + $"<table>{TableHeader}{PetitPlanetRow("STREAM")}</table>" + StreamNote;
+        var other = $"<h3>Other gifts</h3><table>{TableHeader}{PetitPlanetRow("OTHER")}</table>";
+        var html = PetitPlanetPage(PetitPlanetRow("ALPHA"), stream + other);
+        var exception = Assert.Throws<InvalidDataException>(() => parser.Parse(html, PetitPlanet));
+        Assert.Contains("found 2", exception.Message);
+    }
+
+    [Fact]
+    public void PetitPlanetReadsReorderedFieldsAndIgnoresUnrelatedLines()
+    {
+        var html = PetitPlanetPage(PetitPlanetRow("ALPHA",
+            "<b>Expiry</b>: 2/29/2028 09:00 (UTC-3:30) <b>Date Added</b>: 1/5<br><b>Source</b>: Event"));
+        var code = Assert.Single(parser.Parse(html, PetitPlanet).Codes);
+        Assert.Equal("01-05", code.SourceDateAdded);
+        Assert.Equal(new DateTimeOffset(2028, 2, 29, 12, 30, 0, TimeSpan.Zero), code.ExpiresAt);
+    }
+
+    [Fact]
+    public void PetitPlanetRejectsContradictoryRowAndLivestreamDeadlines()
+    {
+        var row = PetitPlanetRow("STREAM", "<b>Expiry</b>: 4/10/2031 21:30 (UTC+8)");
+        var stream = PetitPlanetStreamHeading + $"<table>{TableHeader}{row}</table>" + StreamNote;
+        var html = PetitPlanetPage(PetitPlanetRow("ALPHA"), stream);
+        var exception = Assert.Throws<InvalidDataException>(() => parser.Parse(html, PetitPlanet));
+        Assert.Contains("contradictory expiry times for STREAM", exception.Message);
+    }
+
+    [Fact]
     public void PetitPlanetCombinesLivestreamCodesAndStopsBeforeArchivedCodes()
     {
         const string note = "<p class='a-paragraph'><b>ALPHA</b> expires on <b>April 9, 2031</b> at <b>9:30 PM (UTC+8)</b>.</p>";

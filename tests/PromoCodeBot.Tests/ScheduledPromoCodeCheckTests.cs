@@ -380,6 +380,26 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task PetitPlanetExpiryRemovesOnlyTheExpiredCodeBetweenChecks()
+    {
+        clock.Now = Utc(17, 15);
+        var token = TestContext.Current.CancellationToken;
+        var html = await ReadFixture(token, "petit-planet-expiry.html");
+        var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
+        using var client = new HttpClient(handler);
+        var storage = OpenStore(Pair, PetitPlanet);
+        await CreateCheck(client, storage).RunIfDueAsync(PetitPlanet, token);
+
+        var deadline = Utc(17, 16).AddMinutes(-1);
+        clock.Now = deadline.AddTicks(-1);
+        Assert.Equal(3, storage.GetCatalog(PetitPlanet.Id).ActiveCodes.Count);
+        clock.Now = deadline;
+        var reopened = OpenStore(Pair, PetitPlanet);
+        Assert.Equal(["PTPLCOZYGIFT", "PTPL1204LIFE3"], reopened.GetCatalog(PetitPlanet.Id).ActiveCodes.Select(code => code.Key));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
     public async Task ConflictingPetitPlanetDatesCannotReplaceTheLastSuccessfulCatalog()
     {
         const string duplicate = """
