@@ -874,4 +874,20 @@ public sealed class PromoCodeStoreTests : IDisposable
         store.DeleteChatData(OtherChat);
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM delivery_payloads;"));
     }
+
+    [Fact]
+    public void HourlyPagesKeepAllBatchesForEachSubscription()
+    {
+        ReadScalar("""
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 130)
+            INSERT INTO subscriptions (chat_id, pair_id, format) SELECT i, 'zzz-game8', 'text' FROM n;
+            INSERT INTO notification_hours SELECT chat_id, 4 FROM subscriptions;
+            """);
+        store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA")));
+        store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("BETA")));
+        var groups = store.EnumerateHourlyDeliveries(clock.Now.AddDays(1)).ToArray();
+        Assert.Equal(130, groups.Select(group => group.Subscription.Id).Distinct().Count());
+        Assert.Equal(130, groups.Length);
+        Assert.All(groups, group => Assert.Equal(2, group.Deliveries.Count));
+    }
 }

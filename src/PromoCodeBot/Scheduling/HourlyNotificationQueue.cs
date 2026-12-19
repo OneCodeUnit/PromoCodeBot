@@ -12,7 +12,7 @@ public sealed class HourlyNotificationQueue(PromoCodeStore store, TimeProvider t
         {
             var through = timeProvider.GetUtcNow();
             var nextHour = DailyTime.NextHour(through, timeZone);
-            foreach (var group in store.GetDueHourlyDeliveries(through))
+            foreach (var group in store.EnumerateHourlyDeliveries(through))
             {
                 stoppingToken.ThrowIfCancellationRequested();
                 await deliver(group, stoppingToken);

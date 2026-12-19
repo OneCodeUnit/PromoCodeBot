@@ -138,14 +138,38 @@ public sealed partial class PromoCodeStore
 
     /// <summary>Группирует готовые почасовые отправки по подписке для объединения сообщений.</summary>
     public IReadOnlyList<HourlyDeliveryGroup> GetDueHourlyDeliveries(DateTimeOffset through) =>
-        ReadDueDeliveries(hourly: true, through, limit: -1)
-            .GroupBy(delivery => delivery.Subscription)
-            .Select(group => new HourlyDeliveryGroup(group.Key, group.ToArray()))
-            .ToArray();
+        EnumerateHourlyDeliveries(through).ToArray();
+
+    internal IEnumerable<HourlyDeliveryGroup> EnumerateHourlyDeliveries(DateTimeOffset through)
+    {
+        long after = 0;
+        while (true)
+        {
+            var page = ReadDueDeliveries(hourly: true, through, limit: -1, after);
+            if (page.Count == 0)
+            {
+                yield break;
+            }
+
+            foreach (var group in page.GroupBy(job => job.Subscription))
+            {
+                after = Math.Max(after, group.Key.Id);
+                yield return new HourlyDeliveryGroup(group.Key, group.ToArray());
+            }
+        }
+    }
 
     // Почасовая выборка не включает задания с отложенным повтором: они отправляются по обычному расписанию повтора.
-    private IReadOnlyList<PendingDelivery> ReadDueDeliveries(bool hourly, DateTimeOffset through, int limit)
+    private IReadOnlyList<PendingDelivery> ReadDueDeliveries(bool hourly, DateTimeOffset through, int limit, long after = 0)
     {
+        var page = hourly ? """
+            AND q.subscription_id IN (
+                SELECT DISTINCT h.subscription_id FROM delivery_queue h
+                WHERE h.subscription_id > $after AND h.state = 'pending'
+                    AND h.hourly = 1 AND h.retry_after_utc IS NULL AND h.available_utc <= $through
+                    AND NOT EXISTS (SELECT 1 FROM delivery_plan_jobs j WHERE j.job_id = h.id)
+                ORDER BY h.subscription_id LIMIT 64)
+            """ : "";
         var (lane, due) = hourly
             ? ("q.hourly = 1 AND q.retry_after_utc IS NULL", "q.available_utc")
             : ("(q.hourly = 0 OR q.retry_after_utc IS NOT NULL)", "COALESCE(q.retry_after_utc, q.available_utc)");
@@ -155,10 +179,14 @@ public sealed partial class PromoCodeStore
             $"""
             SELECT s.id, s.chat_id, s.pair_id, s.format, q.id, q.kind, q.batch_id, q.part_number, q.codes
             FROM delivery_queue q JOIN subscriptions s ON s.id = q.subscription_id
-            WHERE q.state = 'pending' AND {lane} AND {due} <= $through
+            WHERE q.state = 'pending' AND {lane} AND {due} <= $through {page}
                 AND NOT EXISTS (SELECT 1 FROM delivery_plan_jobs j WHERE j.job_id = q.id)
             ORDER BY {due}, q.id LIMIT $limit;
             """, ("$through", through.UtcTicks), ("$limit", limit));
+        if (hourly)
+        {
+            command.Parameters.AddWithValue("$after", after);
+        }
         using var reader = command.ExecuteReader();
         var deliveries = new List<PendingDelivery>();
         while (reader.Read())
