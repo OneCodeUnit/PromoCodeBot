@@ -120,10 +120,31 @@ public sealed partial class PromoCodeStore
         transaction.Commit();
     }
 
+    internal const string ReadyPlanSql = """
+        SELECT p.id, p.next_attempt_utc, MAX(p.next_attempt_utc, COALESCE(d.next_send_utc, 0),
+            (SELECT telegram_retry_after_utc FROM schedule_settings WHERE id = 1))
+        FROM delivery_plans p INDEXED BY delivery_plan_due
+        JOIN subscriptions s ON s.id = p.subscription_id
+        LEFT JOIN delivery_chat_state d ON d.chat_id = s.chat_id
+        WHERE p.next_attempt_utc <= $now AND COALESCE(d.blocked, 0) = 0
+        ORDER BY p.next_attempt_utc, p.id LIMIT 1;
+        """;
+
     internal DeliverySlot? GetNextDeliveryPlan()
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
+        // Для готовой очереди достаточно первого доступного плана в порядке индекса.
+        using (var ready = transaction.Command(ReadyPlanSql, ("$now", timeProvider.GetUtcNow().UtcTicks)))
+        using (var row = ready.ExecuteReader())
+        {
+            if (row.Read() && row.GetInt64(1) == row.GetInt64(2))
+            {
+                return new DeliverySlot(row.GetInt64(0), row.ReadUtc(1));
+            }
+        }
+
+        // Если первый план отложен, учитываем все ограничения и порядок при равных сроках.
         using var command = transaction.Command(
             """
             SELECT p.id, MAX(p.next_attempt_utc, COALESCE(d.next_send_utc, 0),

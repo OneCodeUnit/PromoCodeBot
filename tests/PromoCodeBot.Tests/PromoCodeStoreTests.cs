@@ -804,4 +804,30 @@ public sealed class PromoCodeStoreTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
+
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(10000)]
+    [InlineData(100000)]
+    public void LargeReadyQueueUsesIndex(int count)
+    {
+        ReadScalar($"""
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < {count})
+            INSERT INTO subscriptions (chat_id, pair_id, format) SELECT i, 'zzz-game8', 'text' FROM n;
+            INSERT INTO delivery_plans(subscription_id, payload, next_attempt_utc) SELECT id, '[]', 1 FROM subscriptions;
+            """);
+        using var connection = database.Open();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        using var plan = transaction.Command("EXPLAIN QUERY PLAN " + PromoCodeStore.ReadyPlanSql, ("$now", clock.Now.UtcTicks));
+        using var reader = plan.ExecuteReader();
+        var details = new List<string>();
+        while (reader.Read())
+        {
+            details.Add(reader.GetString(3));
+        }
+        reader.Close();
+        Assert.Contains(details, line => line.Contains("delivery_plan_due"));
+        Assert.DoesNotContain(details, line => line.Contains("TEMP B-TREE"));
+        Assert.Equal(1, store.GetNextDeliveryPlan()?.Id);
+    }
 }
