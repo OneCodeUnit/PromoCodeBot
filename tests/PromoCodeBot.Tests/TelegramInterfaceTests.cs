@@ -1741,4 +1741,18 @@ public sealed class TelegramInterfaceTests : IDisposable
         await Assert.ThrowsAsync<ApiRequestException>(() => Callback(confirm, markup: markup));
         Assert.Equal(18, store.GetNotificationHour(Owner));
     }
+
+    [Fact]
+    public async Task ChangingHourMovesAnUnstartedPlan()
+    {
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        Apply(Code("ALPHA"));
+        store.PlanDelivery(store.GetDueImmediateDeliveries(1), (kind, items) => TelegramCards.Plan(Pair, kind, items));
+        var plan = Assert.IsType<DeliverySlot>(store.GetNextDeliveryPlan());
+        await Callback("hour:18");
+        Assert.Equal(clock.Now.AddHours(6), store.GetNextDeliveryPlan()?.DueAt);
+        Assert.Null(store.GetDeliveryPart(plan.Id));
+        await Callback("hour:now");
+        Assert.NotNull(store.GetDeliveryPart(plan.Id));
+    }
 }

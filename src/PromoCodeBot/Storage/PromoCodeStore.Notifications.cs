@@ -38,6 +38,12 @@ public sealed partial class PromoCodeStore
 
         using var reschedule = transaction.Command(
             """
+            UPDATE delivery_plans SET next_attempt_utc = $due
+            WHERE next_part = 0 AND failures = 0
+                AND subscription_id IN (SELECT id FROM subscriptions WHERE chat_id = $chat)
+                AND EXISTS (SELECT 1 FROM delivery_plan_jobs j JOIN delivery_queue q ON q.id = j.job_id
+                            WHERE j.plan_id = delivery_plans.id AND q.kind = 'new' AND q.retry_after_utc IS NULL);
+
             UPDATE delivery_queue SET available_utc = $due, hourly = $hourly
             WHERE kind = 'new' AND state = 'pending' AND retry_after_utc IS NULL
                 AND subscription_id IN (SELECT id FROM subscriptions WHERE chat_id = $chat)
