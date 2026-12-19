@@ -1,0 +1,11 @@
+services:
+  bot:
+    environment:
+      Telegram__Token: ""
+      Telegram__TokenFile: /run/secrets/telegram_token
+    secrets:
+      - telegram_token
+
+secrets:
+  telegram_token:
+    file: "${TELEGRAM_BOT_TOKEN_FILE:?Set TELEGRAM_BOT_TOKEN_FILE}"

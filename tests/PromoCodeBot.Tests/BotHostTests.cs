@@ -96,4 +96,16 @@ public sealed class BotHostTests : IDisposable
 
         Directory.Delete(directory);
     }
+
+    [Fact]
+    public void EmptyTelegramFileDoesNotFallBackToEnvironment()
+    {
+        var file = Path.Combine(directory, "empty-token");
+        File.WriteAllText(file, " ");
+        var key = Path.Combine(directory, "key");
+        File.WriteAllText(key, "test-key");
+        var error = Assert.Throws<InvalidOperationException>(() => BotHost.CreateBuilder(
+            [$"--Storage:DatabaseKeyFile={key}", $"--Telegram:TokenFile={file}", "--Telegram:Token=unused"]));
+        Assert.Contains("Telegram__TokenFile", error.Message);
+    }
 }

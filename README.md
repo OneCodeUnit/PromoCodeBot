@@ -129,3 +129,7 @@ CI передаёт в Docker хеш списка разрешённых пак�
 ## Лицензия
 
 [PolyForm Noncommercial 1.0.0](LICENSE)
+
+## Токен из файла
+
+Для запуска с отдельным секретом очистите `TELEGRAM_BOT_TOKEN`, укажите в `.env` путь `TELEGRAM_BOT_TOKEN_FILE` к доступному контейнеру файлу на хосте и используйте `docker compose -f compose.yaml -f compose.token.yaml up -d`. При обновлении используйте те же два файла. Для запуска без Compose задайте `Telegram__TokenFile`. Файл имеет приоритет над переменной токена. Пустой файл останавливает запуск.

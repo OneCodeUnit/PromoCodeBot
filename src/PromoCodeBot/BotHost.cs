@@ -53,7 +53,18 @@ internal static class BotHost
         builder.Services.AddSingleton<ScheduledPromoCodeCheck>();
         builder.Services.AddHostedService<Worker>();
 
-        if ((config["Telegram:Token"] ?? config["TELEGRAM_BOT_TOKEN"]) is { } token && !string.IsNullOrWhiteSpace(token))
+        var tokenFile = config["Telegram:TokenFile"];
+        var token = config["Telegram:Token"] ?? config["TELEGRAM_BOT_TOKEN"];
+        if (!string.IsNullOrWhiteSpace(tokenFile))
+        {
+            token = File.ReadAllText(tokenFile).Trim();
+            if (token.Length == 0)
+            {
+                throw new InvalidOperationException("The file configured by Telegram__TokenFile is empty.");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(token))
         {
             builder.Services.AddHttpClient("Telegram", client => client.Timeout = TimeSpan.FromSeconds(110)).RemoveAllLoggers();
             builder.Services.AddSingleton<ITelegramBotClient>(services => new TelegramApiClient(token.Trim(),
