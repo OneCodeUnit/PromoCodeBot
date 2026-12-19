@@ -244,22 +244,22 @@ internal static class TelegramCards
 
     private static Dictionary<string, (string Name, string Emoji)>? GetRewardLabels(PromoCodePair pair)
     {
-        if (pair.GameName == PromoCodePair.ZenlessZoneZeroGame8.GameName)
+        if (pair.Game == GameId.ZenlessZoneZero)
         {
             return ZzzRewards;
         }
 
-        if (pair.GameName == PromoCodePair.GenshinImpactGame8.GameName)
+        if (pair.Game == GameId.GenshinImpact)
         {
             return GenshinRewards;
         }
 
-        if (pair.GameName == PromoCodePair.HonkaiStarRailGame8.GameName)
+        if (pair.Game == GameId.HonkaiStarRail)
         {
             return StarRailRewards;
         }
 
-        return pair.GameName == PromoCodePair.PetitPlanetGame8.GameName ? PetitPlanetRewards : null;
+        return pair.Game == GameId.PetitPlanet ? PetitPlanetRewards : null;
     }
 
     private static Uri? RedemptionLink(PromoCodePair pair, string code)

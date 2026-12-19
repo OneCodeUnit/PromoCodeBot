@@ -1,14 +1,25 @@
 namespace PromoCodeBot.Catalog;
 
+public enum GameId
+{
+    Unknown,
+    ZenlessZoneZero,
+    PetitPlanet,
+    GenshinImpact,
+    HonkaiStarRail
+}
+
 public sealed record PromoCodePair(
     string Id,
     string GameName,
     string SourceId,
     string SourceName,
     Uri SourceUrl,
-    string RedemptionUrlTemplate)
+    string RedemptionUrlTemplate,
+    GameId Game = GameId.Unknown)
 {
     public static PromoCodePair ZenlessZoneZeroGame8 { get; } = new(
+        Game: GameId.ZenlessZoneZero,
         Id: "zzz-game8",
         GameName: "Zenless Zone Zero",
         SourceId: "game8",
@@ -17,6 +28,7 @@ public sealed record PromoCodePair(
         RedemptionUrlTemplate: "https://zenless.hoyoverse.com/redemption?code={code}&lang=ru-ru");
 
     public static PromoCodePair PetitPlanetGame8 { get; } = new(
+        Game: GameId.PetitPlanet,
         Id: "petit-planet-game8",
         GameName: "Petit Planet",
         SourceId: "game8",
@@ -25,6 +37,7 @@ public sealed record PromoCodePair(
         RedemptionUrlTemplate: "https://planet.hoyoverse.com/ru-ru/redeem?code={code}");
 
     public static PromoCodePair GenshinImpactGame8 { get; } = new(
+        Game: GameId.GenshinImpact,
         Id: "genshin-impact-game8",
         GameName: "Genshin Impact",
         SourceId: "game8",
@@ -33,6 +46,7 @@ public sealed record PromoCodePair(
         RedemptionUrlTemplate: "https://genshin.hoyoverse.com/ru/gift?code={code}");
 
     public static PromoCodePair HonkaiStarRailGame8 { get; } = new(
+        Game: GameId.HonkaiStarRail,
         Id: "honkai-star-rail-game8",
         GameName: "Honkai: Star Rail",
         SourceId: "game8",

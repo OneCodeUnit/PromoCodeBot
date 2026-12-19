@@ -244,8 +244,8 @@ internal sealed class TelegramUpdateHandler(
 
     private Task ShowCodesAsync(ChatTarget target, string action, PromoCodePair pair, string back, int page = 0)
     {
-        var isGenshin = pair.GameName == PromoCodePair.GenshinImpactGame8.GameName;
-        var defaultFormat = isGenshin || pair.GameName == PromoCodePair.HonkaiStarRailGame8.GameName
+        var isGenshin = pair.Game == GameId.GenshinImpact;
+        var defaultFormat = isGenshin || pair.Game == GameId.HonkaiStarRail
             ? SubscriptionFormat.Link : SubscriptionFormat.Text;
         var format = isGenshin && action == "codes"
             ? SubscriptionFormat.Link

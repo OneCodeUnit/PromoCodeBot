@@ -117,7 +117,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
             Id = "planet-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/")
         };
         foreach (var pair in new[] { Pair, PetitPlanet, PromoCodePair.GenshinImpactGame8, PromoCodePair.HonkaiStarRailGame8,
-            otherSource, otherSource with { GameName = "Other game" } })
+            otherSource, otherSource with { GameName = "Переименованная игра" }, otherSource with { GameName = "Other game", Game = GameId.Unknown } })
         {
             var code = Code("ALPHA") with
             {
@@ -131,7 +131,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
             foreach (var html in new[] { textCard, fragment.Text, linkCard, fragment.Link })
             {
                 var markup = XElement.Parse($"<root>{html}</root>");
-                var quartz = pair.GameName == PetitPlanet.GameName ? "💎 Кварц" : "🎁 Quartz";
+                var quartz = pair.Game == GameId.PetitPlanet ? "💎 Кварц" : "🎁 Quartz";
                 Assert.Contains($"{quartz} ×3\n🎁 Bonus ×2", markup.Value);
                 if (html == textCard || html == fragment.Text)
                 {
@@ -277,7 +277,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
     [Fact]
     public void SavedLongRewardLinksAreRemovedWithoutRemovingOtherFormatting()
     {
-        var pair = PetitPlanet with { GameName = "Other game" };
+        var pair = PetitPlanet with { GameName = "Other game", Game = GameId.Unknown };
         var codeLink = $"<a href=\"{pair.GetRedemptionUrl("ALPHA")}\">ALPHA</a>";
         var rewards = Enumerable.Range(1, 20).Select(index =>
             $"<a href=\"https://game8.co/items/{index}?description={new string('a', 1800)}\">Reward ×1</a>");
