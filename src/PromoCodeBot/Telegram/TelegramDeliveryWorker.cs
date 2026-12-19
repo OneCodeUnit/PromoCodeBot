@@ -131,8 +131,8 @@ internal sealed class TelegramDeliveryWorker(
             var seconds = Math.Min(300, 5 * (1 << Math.Min(part.Failures, 6)));
             var retryAt = attemptedAt.AddSeconds(seconds);
             store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval);
-            logger.LogWarning("Telegram promo code notification {PlanId} for {PairId} will retry at {RetryAt:O} after {Failure}.",
-                part.PlanId, pair.Id, retryAt, TelegramApiClient.DescribeFailure(exception));
+            logger.LogWarning("Telegram delivery outcome uncertain for plan {PlanId}, part {Part}, {PairId}. Retry at {RetryAt:O} may duplicate the message after {Failure}.",
+                part.PlanId, part.Index + 1, pair.Id, retryAt, TelegramApiClient.DescribeFailure(exception));
         }
 
         return timeProvider.GetUtcNow();
