@@ -2,6 +2,9 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Console;
+using Microsoft.Extensions.Options;
 using PromoCodeBot.Storage;
 
 namespace PromoCodeBot.Tests;
@@ -29,17 +32,16 @@ public sealed class BotHostTests : IDisposable
     }
 
     [Fact]
-    public void StartupWithoutATelegramTokenInitializesStorageAndWritesConfiguredLogs()
+    public void StartupWithoutATelegramTokenInitializesStorage()
     {
         const string key = "test-host-file-key";
         var keyFile = Path.Combine(directory, "database-key");
         var databasePath = Path.Combine(directory, "bot.sqlite");
-        var logPath = Path.Combine(directory, "worker.log");
         File.WriteAllText(keyFile, key + "\r\n");
         var builder = BotHost.CreateBuilder(
         [
             "--Schedule:CheckTime=09:00", "--Schedule:TimeZone=Europe/Moscow", "--Telegram:Token=",
-            $"--Storage:DatabaseKeyFile={keyFile}", $"--Storage:DatabasePath={databasePath}", $"--Logging:FilePath={logPath}"
+            $"--Storage:DatabaseKeyFile={keyFile}", $"--Storage:DatabasePath={databasePath}"
         ]);
         using (var host = builder.Build())
         {
@@ -48,7 +50,6 @@ public sealed class BotHostTests : IDisposable
             {
                 BotHost.Initialize(host);
                 Assert.IsType<Worker>(Assert.Single(host.Services.GetServices<IHostedService>()));
-                host.Services.GetRequiredService<ILogger<BotHostTests>>().LogInformation("Test host initialized.");
             }
             finally
             {
@@ -66,10 +67,24 @@ public sealed class BotHostTests : IDisposable
         {
             SqliteConnection.ClearPool(connection);
         }
+    }
 
-        var log = File.ReadAllText(Assert.Single(Directory.GetFiles(directory, "worker*.log")));
-        Assert.Contains("Test host initialized.", log);
-        Assert.DoesNotContain(key, log);
+    [Theory]
+    [InlineData(10, "19.12 13:14:59")]
+    [InlineData(22, "20.12 01:14:59")]
+    public void ConsoleUsesFixedUtcPlusThreeRegardlessOfSchedule(int utcHour, string expected)
+    {
+        var keyFile = Path.Combine(directory, "database-key");
+        File.WriteAllText(keyFile, "test-key");
+        var builder = BotHost.CreateBuilder(["--Schedule:TimeZone=UTC", $"--Storage:DatabaseKeyFile={keyFile}"]);
+        builder.Services.AddSingleton<TimeProvider>(new TimerClock(new DateTimeOffset(2026, 12, 19, utcHour, 14, 59, TimeSpan.Zero)));
+        using var host = builder.Build();
+        var name = host.Services.GetRequiredService<IOptions<ConsoleLoggerOptions>>().Value.FormatterName;
+        var formatter = Assert.Single(host.Services.GetServices<ConsoleFormatter>(), f => f.Name == name);
+        var entry = new LogEntry<string>(LogLevel.Warning, "Test", 4, "Check", null, (message, _) => message);
+        using var output = new StringWriter();
+        formatter.Write(entry, null, output);
+        Assert.Equal($"{expected} [Warning] Test[4] Check{Environment.NewLine}", output.ToString());
     }
 
     public void Dispose()

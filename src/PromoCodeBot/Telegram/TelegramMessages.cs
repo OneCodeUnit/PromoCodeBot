@@ -8,54 +8,30 @@ namespace PromoCodeBot.Telegram;
 
 internal readonly record struct ChatTarget(long Id, int? MessageId, CancellationToken Token);
 
-internal sealed class TelegramMessages(ITelegramBotClient bot, ILogger<TelegramMessages>? logger = null)
+internal sealed class TelegramMessages(ITelegramBotClient bot)
 {
     private static readonly LinkPreviewOptions DisabledPreview = new() { IsDisabled = true };
     private static readonly InlineKeyboardMarkup EmptyKeyboard = new(Array.Empty<InlineKeyboardButton[]>());
 
     /// <summary>Обновляет существующее меню или отправляет новое, если редактирование невозможно.</summary>
-    public async Task<bool> MenuAsync(ChatTarget target, string html, InlineKeyboardMarkup? keyboard = null)
+    public async Task MenuAsync(ChatTarget target, string html, InlineKeyboardMarkup? keyboard = null)
     {
         if (target.MessageId is not { } messageId)
         {
             await bot.SendMessage(target.Id, html, parseMode: ParseMode.Html, replyMarkup: keyboard,
                 linkPreviewOptions: DisabledPreview, cancellationToken: target.Token);
-            return true;
+            return;
         }
 
         try
         {
             await bot.EditMessageText(target.Id, messageId, html, parseMode: ParseMode.Html, replyMarkup: keyboard ?? EmptyKeyboard,
                 linkPreviewOptions: DisabledPreview, cancellationToken: target.Token);
-            return true;
         }
         catch (ApiRequestException exception) when (exception.ErrorCode == 400 &&
             exception.Message.Contains("message is not modified", StringComparison.OrdinalIgnoreCase))
         {
-            return false;
-        }
-    }
-
-    /// <summary>Показывает одну страницу каталога вместе с навигацией.</summary>
-    public async Task ShowCatalogCardAsync(
-        ChatTarget target, string pairId, string command, string card, int page, int count, InlineKeyboardMarkup keyboard)
-    {
-        if (!await MenuAsync(target, card, keyboard))
-        {
-            return;
-        }
-
-        if (target.MessageId is null)
-        {
-            logger?.LogInformation(
-                "Telegram sent promo code card {Part}/{PartCount} for {PairId} (/{Command}).",
-                page + 1, count, pairId, command);
-        }
-        else
-        {
-            logger?.LogInformation(
-                "Telegram updated promo code card {Part}/{PartCount} for {PairId} (/{Command}).",
-                page + 1, count, pairId, command);
+            // Telegram уже показывает это сообщение.
         }
     }
 

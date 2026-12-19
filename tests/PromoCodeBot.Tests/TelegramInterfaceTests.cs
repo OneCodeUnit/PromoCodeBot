@@ -14,9 +14,6 @@ using PromoCodeBot.Game8;
 using PromoCodeBot.Scheduling;
 using PromoCodeBot.Storage;
 using PromoCodeBot.Telegram;
-using Serilog;
-using Serilog.Core;
-using Serilog.Events;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
@@ -425,49 +422,19 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
-    public async Task LogsCommandsAndPromoCodeDeliveryWithoutChatIdsOrUserContent()
+    public async Task LogsDeliveryWithoutChatIdOrPromoCode()
     {
-        var sink = new TestLogSink();
-        using var serilog = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
-        using var factory = LoggerFactory.Create(logging => logging.AddSerilog(serilog));
-        var messages = new TelegramMessages(bot, factory.CreateLogger<TelegramMessages>());
-        var handler = new TelegramUpdateHandler(bot, messages, store, [Pair], Moscow,
-            factory.CreateLogger<TelegramUpdateHandler>());
         Apply(Code("PRIVATECODE"));
         await Callback($"confirm:{Pair.Id}:text");
-        var token = TestContext.Current.CancellationToken;
-        await handler.HandleAsync(new Update
-        {
-            Message = new Message
-            {
-                Chat = new Chat { Id = Owner, Type = ChatType.Private }, Text = "/codes private-argument"
-            }
-        }, "PromoTestBot", token);
-        await handler.HandleAsync(new Update
-        {
-            CallbackQuery = new CallbackQuery
-            {
-                Id = "callback",
-                Data = "private-callback",
-                From = new User { Id = Owner, FirstName = "Test" },
-                Message = new Message { Id = 2, Chat = new Chat { Id = Owner, Type = ChatType.Private } }
-            }
-        }, "PromoTestBot", token);
+        var logger = new TestLogger<TelegramDeliveryWorker>();
         using var delivery = new TelegramDeliveryWorker(store, new HourlyNotificationQueue(store, clock, Moscow),
-            messages, [Pair], clock, factory.CreateLogger<TelegramDeliveryWorker>());
-        await delivery.RunOneAsync(token);
+            new TelegramMessages(bot), [Pair], clock, logger);
+        await delivery.RunOneAsync(TestContext.Current.CancellationToken);
 
-        Assert.Contains(sink.Messages, message => message.Contains("Telegram command /\"codes\"."));
-        Assert.Contains(sink.Messages, message => message.Contains("Telegram menu action \"unknown\"."));
-        Assert.Contains(sink.Messages, message => message.Contains("Telegram sent promo code card"));
-        Assert.Contains(sink.Messages, message => message.Contains("Telegram sent promo code notification"));
-        Assert.All(sink.Messages, message =>
-        {
-            Assert.DoesNotContain(FormattableString.Invariant($"{Owner}"), message);
-            Assert.DoesNotContain("private-argument", message);
-            Assert.DoesNotContain("private-callback", message);
-            Assert.DoesNotContain("PRIVATECODE", message);
-        });
+        var message = Assert.Single(logger.Messages);
+        Assert.Contains("Telegram sent promo code notification", message);
+        Assert.DoesNotContain(FormattableString.Invariant($"{Owner}"), message);
+        Assert.DoesNotContain("PRIVATECODE", message);
     }
 
     [Fact]
@@ -1477,11 +1444,9 @@ public sealed class TelegramInterfaceTests : IDisposable
 
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         cancellation.CancelAfter(TimeSpan.FromSeconds(10));
-        var sink = new TestLogSink();
-        using var serilog = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
-        using var factory = LoggerFactory.Create(logging => logging.AddSerilog(serilog));
+        var logger = new TestLogger<TelegramWorker>();
         var timerClock = new TimerClock(clock.Now);
-        using var worker = new TelegramWorker(bot, updates, timerClock, factory.CreateLogger<TelegramWorker>());
+        using var worker = new TelegramWorker(bot, updates, timerClock, logger);
         await worker.StartAsync(cancellation.Token);
         try
         {
@@ -1495,7 +1460,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             await worker.StopAsync(TestContext.Current.CancellationToken);
         }
 
-        var warning = Assert.Single(sink.Messages);
+        var warning = Assert.Single(logger.Messages);
         Assert.Contains(problem == "send" ? "HandleUpdateError" : "PollingError", warning);
         Assert.Contains(problem == "send" ? "sendMessage after" : "getUpdates after", warning);
         Assert.Contains(expected, warning);
@@ -1640,11 +1605,14 @@ public sealed class TelegramInterfaceTests : IDisposable
 
     private sealed record ApiCall(string Method, JsonElement Payload);
 
-    private sealed class TestLogSink : ILogEventSink
+    private sealed class TestLogger<T> : ILogger<T>
     {
         public List<string> Messages { get; } = [];
 
-        public void Emit(LogEvent logEvent) => Messages.Add(logEvent.RenderMessage());
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
     }
 
     private sealed class FakeApi : HttpMessageHandler

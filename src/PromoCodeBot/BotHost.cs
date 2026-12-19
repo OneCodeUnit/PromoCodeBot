@@ -1,10 +1,10 @@
 using System.Globalization;
+using Microsoft.Extensions.Logging.Console;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Game8;
 using PromoCodeBot.Scheduling;
 using PromoCodeBot.Storage;
 using PromoCodeBot.Telegram;
-using Serilog;
 using Telegram.Bot;
 
 namespace PromoCodeBot;
@@ -30,17 +30,9 @@ internal static class BotHost
             throw new InvalidOperationException("The file configured by Storage__DatabaseKeyFile must contain a database encryption key.");
         }
 
-        if (config["Logging:FilePath"] is { } logPath && !string.IsNullOrWhiteSpace(logPath))
-        {
-            builder.Logging.AddSerilog(new LoggerConfiguration()
-                .MinimumLevel.Verbose()
-                .WriteTo.File(logPath, rollingInterval: RollingInterval.Day, fileSizeLimitBytes: 10 * 1024 * 1024,
-                    rollOnFileSizeLimit: true, retainedFileCountLimit: 14, retainedFileTimeLimit: TimeSpan.FromDays(14),
-                    outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {SourceContext} {Message:lj}{NewLine}{Exception}")
-                .CreateLogger(), dispose: true);
-        }
-
         builder.Services.AddSingleton(TimeProvider.System);
+        builder.Logging.AddConsole(options => options.FormatterName = BotConsoleFormatter.FormatterName)
+            .AddConsoleFormatter<BotConsoleFormatter, ConsoleFormatterOptions>();
         builder.Services.AddSingleton(timeZone);
         builder.Services.AddSingleton(services => DailyCheckSchedule.WithJitter(
             checkTime, timeZone, services.GetRequiredService<SqliteDatabase>().ReadScheduleSeed()));

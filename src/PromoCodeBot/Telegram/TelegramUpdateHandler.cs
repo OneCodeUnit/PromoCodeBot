@@ -14,8 +14,7 @@ internal sealed class TelegramUpdateHandler(
     TelegramMessages messages,
     PromoCodeStore store,
     IEnumerable<PromoCodePair> configuredPairs,
-    TimeZoneInfo timeZone,
-    ILogger<TelegramUpdateHandler>? logger = null)
+    TimeZoneInfo timeZone)
 {
     private const string ConfirmDataDeletion = "confirm-delete-data";
     private readonly Dictionary<string, PromoCodePair> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
@@ -34,14 +33,6 @@ internal sealed class TelegramUpdateHandler(
             }
 
             var fields = callback.Data.Split(':');
-            var action = fields[0] switch
-            {
-                "start" or "menu" or "subscribe" or "subscribe-list" or "subscriptions" or "unsubscribe" or
-                "codes" or "new" or "notifications" or "hour" or "game" or "pair" or "card" or "signup" or "signup-list" or
-                "confirm" or "format" or "set" or "delete" or "delete-list" or "confirm-delete" or
-                "delete-data" or ConfirmDataDeletion => fields[0],
-                _ => "unknown"
-            };
             if (fields is [ConfirmDataDeletion] &&
                 origin.ReplyMarkup?.InlineKeyboard.Any(row => row.Any(button => button.CallbackData == ConfirmDataDeletion)) != true)
             {
@@ -49,14 +40,12 @@ internal sealed class TelegramUpdateHandler(
                 return;
             }
 
-            logger?.LogInformation("Telegram menu action {Action}.", action);
             await bot.AnswerCallbackQuery(callback.Id, cancellationToken: cancellationToken);
             await HandleActionAsync(new ChatTarget(origin.Chat.Id, origin.MessageId, cancellationToken), fields);
         }
         else if (update.Message is { Chat.Type: ChatType.Private, Text: { } text } message &&
             ReadCommand(text, botUsername) is { } command)
         {
-            logger?.LogInformation("Telegram command /{Command}.", command);
             await HandleActionAsync(new ChatTarget(message.Chat.Id, null, cancellationToken), [command]);
         }
     }
@@ -306,7 +295,7 @@ internal sealed class TelegramUpdateHandler(
         }
 
         var keyboard = navigation.Count == 0 ? Keyboard([back]) : Keyboard(navigation.ToArray(), [back]);
-        return messages.ShowCatalogCardAsync(target, pair.Id, action, cards[page], page, cards.Count, keyboard);
+        return messages.MenuAsync(target, cards[page], keyboard);
 
         InlineKeyboardButton PageButton(string label, int index) => Button(label,
             FormattableString.Invariant($"card:{action}:{pair.Id}:{index}{(action == "new" && back.CallbackData == "menu" ? ":menu" : "")}"));
