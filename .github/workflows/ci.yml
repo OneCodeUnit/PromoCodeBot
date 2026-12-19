@@ -22,7 +22,14 @@ jobs:
           dotnet-version: 11.0.x
       - run: dotnet restore --no-http-cache -p:ContinuousIntegrationBuild=true
       - run: dotnet build -c Release --no-restore -p:ContinuousIntegrationBuild=true
-      - run: dotnet test -c Release --no-build
+      - run: dotnet test -c Release --no-build --collect "Code Coverage;Format=cobertura" --results-directory TestResults/review
+      - name: Save Cobertura coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-coverage
+          path: TestResults/review/**/*.cobertura.xml
+          if-no-files-found: error
+          retention-days: 7
       - name: Resolve Linux container dependencies
         id: nuget
         shell: bash
