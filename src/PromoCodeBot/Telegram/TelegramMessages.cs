@@ -33,6 +33,12 @@ internal sealed class TelegramMessages(ITelegramBotClient bot)
         {
             // Telegram уже показывает это сообщение.
         }
+        catch (ApiRequestException exception) when (exception.ErrorCode == 400 &&
+            (exception.Message.Contains("message to edit not found", StringComparison.OrdinalIgnoreCase) ||
+             exception.Message.Contains("message can't be edited", StringComparison.OrdinalIgnoreCase)))
+        {
+            await MenuAsync(target with { MessageId = null }, html, keyboard);
+        }
     }
 
     /// <summary>Отправляет HTML-сообщение в чат без предпросмотра ссылок.</summary>

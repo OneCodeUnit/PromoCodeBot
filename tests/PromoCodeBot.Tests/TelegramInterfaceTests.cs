@@ -1619,6 +1619,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     {
         public ConcurrentQueue<ApiCall> Calls { get; } = new();
         public bool RejectRepeatedEdits { get; set; }
+        public bool MissingMenu { get; set; }
         public bool RejectNextEdit { get; set; }
         public Func<ApiCall, HttpResponseMessage?>? OverrideSend { get; set; }
         public Func<ApiCall, CancellationToken, Task>? OverrideSendAsync { get; set; }
@@ -1662,6 +1663,12 @@ public sealed class TelegramInterfaceTests : IDisposable
                 {
                     return overridden;
                 }
+            }
+            if (method == "editMessageText" && MissingMenu)
+            {
+                return Reply(HttpStatusCode.BadRequest, """
+                    {"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}
+                    """);
             }
             if (method == "editMessageText" && RejectNextEdit)
             {
@@ -1754,5 +1761,14 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Null(store.GetDeliveryPart(plan.Id));
         await Callback("hour:now");
         Assert.NotNull(store.GetDeliveryPart(plan.Id));
+    }
+
+    [Fact]
+    public async Task MissingMenuIsSentAgain()
+    {
+        api.MissingMenu = true;
+        await Callback("menu");
+        Assert.Equal(1, api.Count("sendMessage"));
+        Assert.Contains("subscribe", Buttons(api.Last("sendMessage")));
     }
 }
