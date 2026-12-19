@@ -1,6 +1,7 @@
 **
 !Directory.Build.props
 !Directory.Packages.props
+!LICENSE
 !src/
 !src/PromoCodeBot/
 !src/PromoCodeBot/**

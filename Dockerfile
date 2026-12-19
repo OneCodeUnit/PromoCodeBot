@@ -8,11 +8,13 @@ RUN dotnet restore src/PromoCodeBot/PromoCodeBot.csproj -r linux-x64 \
     -p:Configuration=Release -p:SelfContained=false -p:ContinuousIntegrationBuild=true -p:UseAppHost=false
 
 COPY src/PromoCodeBot/ src/PromoCodeBot/
+COPY LICENSE ./
 RUN dotnet publish src/PromoCodeBot/PromoCodeBot.csproj -c Release -r linux-x64 --self-contained false --no-restore \
     -p:ContinuousIntegrationBuild=true -p:UseAppHost=false -o /app/publish
 
 FROM mcr.microsoft.com/dotnet/runtime:11.0 AS final
 WORKDIR /app
+LABEL org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
 COPY --from=publish /app/publish/ ./
 RUN mkdir -p /app/data && chown "$APP_UID" /app/data
