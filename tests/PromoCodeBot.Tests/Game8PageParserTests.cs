@@ -99,7 +99,6 @@ public sealed class Game8PageParserTests
         AssertPetitPlanetCode(snapshot.Codes[1], "12-06", "Dough ×100", "Broken Seashell ×10");
         AssertPetitPlanetCode(snapshot.Codes[10], "12-04", "Sea Whistle ×1", "Lucasprout ×60");
         AssertPetitPlanetCode(snapshot.Codes[13], "11-01", "Curio Sea Whistle ×10");
-        Assert.Null(snapshot.Codes[1].Rewards[0].Url);
         Assert.Equal("https://img.game8.co/mu3i92h47tu2izmt7l0ucyq2g84m", snapshot.Codes[1].Rewards[0].ImageUrl?.AbsoluteUri);
     }
 
@@ -235,7 +234,7 @@ public sealed class Game8PageParserTests
             Assert.Equal("ALPHA", code.Key);
             Assert.Equal(PromoCodeSection.Active | PromoCodeSection.Livestream, code.Sections);
             AssertPetitPlanetCode(code, "02-29", "Box ×2");
-            Assert.Equal("https://game8.co/items/box", Assert.Single(code.Rewards).Url?.AbsoluteUri);
+            Assert.Equal("https://game8.co/box.png", Assert.Single(code.Rewards).ImageUrl?.AbsoluteUri);
             Assert.Equal(TimeSpan.FromHours(8), code.ExpiresAt?.Offset);
             Assert.Equal(new DateTimeOffset(2031, 4, 9, 13, 30, 0, TimeSpan.Zero), code.ExpiresAt);
             Assert.False(code.DeclaredExpired);
@@ -308,7 +307,6 @@ public sealed class Game8PageParserTests
         Assert.Equal("(Asia Server)", active[0].Region);
         var polychrome = Assert.Single(active[0].Rewards);
         Assert.Equal("Polychrome ×120", polychrome.DisplayText);
-        Assert.Equal(new Uri("https://game8.co/games/Zenless-Zone-Zero/archives/460057"), polychrome.Url);
         Assert.Equal(new Uri("https://img.game8.co/3893331/e6ee639872c119aa6895758f3a755d3b.png/show"), polychrome.ImageUrl);
 
         var livestream = Assert.Single(snapshot.Codes, code => code.Sections == PromoCodeSection.Livestream);
@@ -353,7 +351,7 @@ public sealed class Game8PageParserTests
             <tr>
                 <td>
                     <div class='align'><a href='460057'><img alt='Polychrome' src='data:image/gif;base64,AAAA' data-src='/items/poly.png'></a> x120</div>
-                    <div class='align'><a href='/items/denny'>Denny</a> ×30,000</div>
+                    <div class='align'><a>Denny</a> ×30,000</div>
                     <div class='align'><a href='/items/log'><img src='data:image/gif;base64,AAAA' alt='Ignored'>Log</a> x2</div>
                 </td>
                 <td><div><input class='a-clipboard__textInput' value='  Alpha  '></div>
@@ -371,7 +369,6 @@ public sealed class Game8PageParserTests
             reward =>
             {
                 Assert.Equal("Polychrome ×120", reward.DisplayText);
-                Assert.Equal(new Uri("https://game8.co/games/Zenless-Zone-Zero/archives/460057"), reward.Url);
                 Assert.Equal(new Uri("https://game8.co/items/poly.png"), reward.ImageUrl);
             },
             reward =>

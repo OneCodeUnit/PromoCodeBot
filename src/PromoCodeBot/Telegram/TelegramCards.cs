@@ -232,8 +232,7 @@ internal static class TelegramCards
         {
             var (name, emoji) = rewardLabels is not null && rewardLabels.TryGetValue(reward.Name, out var localized)
                 ? localized : (reward.Name, "🎁");
-            var linkToReward = IsRewardUrl(pair, reward.Url) ? reward.Url : null;
-            result.Add([new($"{emoji} "), new((reward with { Name = name }).DisplayText, Link: linkToReward)]);
+            result.Add([new($"{emoji} "), new((reward with { Name = name }).DisplayText)]);
         }
         if (!string.IsNullOrWhiteSpace(code.Note))
         {
@@ -263,14 +262,6 @@ internal static class TelegramCards
         return pair.GameName == PromoCodePair.PetitPlanetGame8.GameName ? PetitPlanetRewards : null;
     }
 
-    private static bool IsRewardUrl(PromoCodePair pair, Uri? uri) =>
-        pair.GameName != PromoCodePair.ZenlessZoneZeroGame8.GameName &&
-        pair.GameName != PromoCodePair.PetitPlanetGame8.GameName &&
-        pair.GameName != PromoCodePair.GenshinImpactGame8.GameName &&
-        pair.GameName != PromoCodePair.HonkaiStarRailGame8.GameName &&
-        uri is { IsAbsoluteUri: true, Scheme: "https", UserInfo.Length: 0, IsDefaultPort: true } &&
-        uri.IdnHost.Equals(pair.SourceUrl.IdnHost, StringComparison.OrdinalIgnoreCase) && FitsLink(uri);
-
     private static Uri? RedemptionLink(PromoCodePair pair, string code)
     {
         var url = code.Length <= LinkByteLimit ? pair.GetRedemptionUrl(code) : null;
@@ -280,15 +271,15 @@ internal static class TelegramCards
     private static bool FitsLink(Uri uri) => uri.AbsoluteUri.Length <= LinkByteLimit &&
         Encoding.UTF8.GetByteCount(Escape(uri.AbsoluteUri)) <= LinkByteLimit;
 
-    // Saved plans can contain anchors rendered before reward hosts were restricted.
+    // У старых планов могут остаться ссылки на награды; сохраняем только ссылки активации кодов.
     private static readonly Regex SavedAnchor = new(
         """<a href="([^"]*)">([^<]*)</a>""", RegexOptions.NonBacktracking);
     private static readonly Regex SavedFormatting = new(@"</?(?:b|code)>", RegexOptions.NonBacktracking);
     // У старых карточек английская строка награды начинается с одного из этих эмодзи.
     private static readonly Regex SavedReward = new(
         $"^(?:{string.Join("|", new[] { "🌈", "🪙", "📘", "🔋", "🤖", "🎁" }.Select(Escape))}) " +
-        "(?<open><a href=\"[^\"]*\">)?(?<name>(?:[A-Za-z '-]|&#39;)+)" +
-        $"(?<quantity>{Escape(" ×")}[0-9,]+)(?<close></a>)?$",
+        "(?<name>(?:[A-Za-z '-]|&#39;)+)" +
+        $"(?<quantity>{Escape(" ×")}[0-9,]+)$",
         RegexOptions.Multiline | RegexOptions.NonBacktracking);
 
     /// <summary>Применяет правила отображения к сохранённым частям рассылки.</summary>
@@ -298,11 +289,6 @@ internal static class TelegramCards
         {
             var href = WebUtility.HtmlDecode(match.Groups[1].Value);
             var label = match.Groups[2].Value;
-            if (Uri.TryCreate(href, UriKind.Absolute, out var url) && IsRewardUrl(pair, url))
-            {
-                return match.Value;
-            }
-
             var code = WebUtility.HtmlDecode(label);
             if (code.Length == 0 || !code.All(char.IsAsciiLetterOrDigit) || RedemptionLink(pair, code) is not { } link)
             {
@@ -323,7 +309,7 @@ internal static class TelegramCards
         {
             var localized = SavedReward.Replace(filtered, match =>
                 rewardLabels.TryGetValue(WebUtility.HtmlDecode(match.Groups["name"].Value), out var reward)
-                    ? $"{Escape(reward.Emoji)} {match.Groups["open"].Value}{Escape(reward.Name)}{match.Groups["quantity"].Value}{match.Groups["close"].Value}"
+                    ? $"{Escape(reward.Emoji)} {Escape(reward.Name)}{match.Groups["quantity"].Value}"
                     : match.Value);
             if (localized != filtered && Encoding.UTF8.GetByteCount(localized) <= HtmlByteLimit &&
                 WebUtility.HtmlDecode(SavedFormatting.Replace(SavedAnchor.Replace(localized, "$2"), "")).Length <= MessageLimit)

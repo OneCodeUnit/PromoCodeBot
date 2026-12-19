@@ -429,7 +429,7 @@ public sealed class Game8PageParser
     private static PromoCodeReward ReadPetitPlanetReward(IElement reward, Uri articleUrl)
     {
         var images = reward.QuerySelectorAll("img");
-        var links = reward.QuerySelectorAll("a[href]");
+        var links = reward.QuerySelectorAll("a");
         var match = Regex.Match(ReadText(reward), @"\A(.+)[x×]\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\z", HeadingOptions);
         if (images.Length != 1 || links.Length > 1 || !match.Success || string.IsNullOrWhiteSpace(match.Groups[1].Value) ||
             !long.TryParse(match.Groups[2].Value, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var quantity) || quantity <= 0)
@@ -438,13 +438,12 @@ public sealed class Game8PageParser
         }
 
         return new PromoCodeReward(match.Groups[1].Value.TrimEnd(), quantity,
-            ReadWebUrl(articleUrl, links.FirstOrDefault()?.GetAttribute("href")),
             ReadWebUrl(articleUrl, images[0].GetAttribute("data-src")));
     }
 
     private static PromoCodeReward ReadReward(IElement reward, Uri articleUrl)
     {
-        if (reward.Children.Length != 1 || !reward.Children[0].Matches("a[href]") ||
+        if (reward.Children.Length != 1 || !reward.Children[0].Matches("a") ||
             reward.ChildNodes.TakeWhile(node => node != reward.Children[0])
                 .OfType<IText>().Any(text => !string.IsNullOrWhiteSpace(text.TextContent)))
         {
@@ -473,8 +472,7 @@ public sealed class Game8PageParser
             throw new InvalidDataException("Expected a reward name and a positive quantity after the link.");
         }
 
-        return new PromoCodeReward(name, quantity, ReadWebUrl(articleUrl, link.GetAttribute("href")),
-            ReadWebUrl(articleUrl, image?.GetAttribute("data-src")));
+        return new PromoCodeReward(name, quantity, ReadWebUrl(articleUrl, image?.GetAttribute("data-src")));
     }
 
     private static Uri? ReadWebUrl(Uri articleUrl, string? value) =>
@@ -526,7 +524,7 @@ public sealed class Game8PageParser
 
             var match = remaining[index];
             remaining.RemoveAt(index);
-            rewards.Add(reward with { Url = reward.Url ?? match.Url, ImageUrl = reward.ImageUrl ?? match.ImageUrl });
+            rewards.Add(reward with { ImageUrl = reward.ImageUrl ?? match.ImageUrl });
         }
 
         if (remaining.Count > 0)

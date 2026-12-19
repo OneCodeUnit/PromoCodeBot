@@ -654,7 +654,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
                 throw new HttpRequestException("Temporary error from the second source.");
             }
 
-            var code = new PromoCode("3BRINGER1202", "3BRINGER1202", null, [new("Polychrome", 3, null, null)],
+            var code = new PromoCode("3BRINGER1202", "3BRINGER1202", null, [new("Polychrome", 3, null)],
                 PromoCodeSection.Active, null, null, false);
             return Task.FromResult(new PromoCodeSnapshot([code], null));
         }

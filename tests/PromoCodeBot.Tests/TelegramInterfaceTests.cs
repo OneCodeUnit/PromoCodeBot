@@ -100,11 +100,10 @@ public sealed class TelegramInterfaceTests : IDisposable
             ("Ether Plating Agent", "✨ Эфирное покрытие"),
             ("Crystallized Plating Agent", "💎 Кристаллическое покрытие")
         ];
-        var rewardUrl = new Uri(other.SourceUrl, "/reward");
         var sourceCode = Code("SAME") with
         {
             SourceDateAdded = "12-08",
-            Rewards = rewards.Select(reward => new PromoCodeReward(reward.Name, 10, rewardUrl, null)).ToArray()
+            Rewards = rewards.Select(reward => new PromoCodeReward(reward.Name, 10, null)).ToArray()
         };
         Assert.True(store.ApplySnapshot(other.Id, FirstDay, 1, new PromoCodeSnapshot([sourceCode], null)));
 
@@ -675,7 +674,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         var code = Code("ALPHA") with
         {
             Region = "(Asia <Server>)",
-            Rewards = [new PromoCodeReward("Energy & Power", 2, new Uri("https://game8.co/item?x=1&y=2"), null)]
+            Rewards = [new PromoCodeReward("Energy & Power", 2, null)]
         };
         Apply(code, Expired());
         await Command("/codes@AnotherBot");
@@ -818,7 +817,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         ];
         var code = Code("ALPHA") with
         {
-            Rewards = rewards.Select(item => new PromoCodeReward(item.Name, 1000, pair.SourceUrl, null)).ToArray()
+            Rewards = rewards.Select(item => new PromoCodeReward(item.Name, 1000, null)).ToArray()
         };
         var card = Assert.Single(TelegramCards.Render("Codes", pair, SubscriptionFormat.Text, [code]));
         var saved = string.Join("\n", rewards.Select(item =>
@@ -856,23 +855,24 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Equal($"{link}\n{label} ×50", WebUtility.HtmlDecode(TelegramCards.PrepareSavedHtml(pair, saved)));
 
         var other = pair with { Id = "hsr-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/") };
-        var code = Code("ALPHA") with { Rewards = [new PromoCodeReward(name, 50, other.SourceUrl, null)] };
+        var code = Code("ALPHA") with { Rewards = [new PromoCodeReward(name, 50, null)] };
         var card = Assert.Single(TelegramCards.Render("Codes", other, SubscriptionFormat.Link, [code]));
         Assert.Contains($"{link}\n{label} ×50", WebUtility.HtmlDecode(card));
     }
 
     [Fact]
-    public void PetitPlanetRewardsArePlainTextInBothFormatsAcrossSources()
+    public void RewardsArePlainTextInBothFormatsForAnyGameAndSource()
     {
-        foreach (var pair in new[] { PetitPlanet, PetitPlanet with
+        var otherSource = PetitPlanet with
         {
             Id = "planet-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/")
-        } })
+        };
+        foreach (var pair in new[] { Pair, PetitPlanet, PromoCodePair.GenshinImpactGame8, PromoCodePair.HonkaiStarRailGame8,
+            otherSource, otherSource with { GameName = "Other game" } })
         {
             var code = Code("ALPHA") with
             {
-                Rewards = [new PromoCodeReward("Quartz", 3, pair.SourceUrl, null),
-                    new PromoCodeReward("Bonus", 2, pair.SourceUrl, null)]
+                Rewards = [new PromoCodeReward("Quartz", 3, null), new PromoCodeReward("Bonus", 2, null)]
             };
             var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
             var fragment = Assert.Single(Assert.Single(draft.Parts));
@@ -882,7 +882,8 @@ public sealed class TelegramInterfaceTests : IDisposable
             foreach (var html in new[] { textCard, fragment.Text, linkCard, fragment.Link })
             {
                 var markup = XElement.Parse($"<root>{html}</root>");
-                Assert.Contains("💎 Кварц ×3\n🎁 Bonus ×2", markup.Value);
+                var quartz = pair.GameName == PetitPlanet.GameName ? "💎 Кварц" : "🎁 Quartz";
+                Assert.Contains($"{quartz} ×3\n🎁 Bonus ×2", markup.Value);
                 if (html == textCard || html == fragment.Text)
                 {
                     Assert.Empty(markup.Elements("a"));
@@ -895,6 +896,12 @@ public sealed class TelegramInterfaceTests : IDisposable
                     Assert.Equal(code.Code, anchor.Value);
                 }
             }
+
+            var legacy = $"<a href=\"{TelegramCards.Escape(pair.GetRedemptionUrl(code.Code).AbsoluteUri)}\">ALPHA</a>\n" +
+                $"{TelegramCards.Escape("🎁 ")}<a href=\"{TelegramCards.Escape(pair.SourceUrl.AbsoluteUri)}\">{TelegramCards.Escape("Bonus ×2")}</a>";
+            var restored = XElement.Parse($"<root>{TelegramCards.PrepareSavedHtml(pair, legacy)}</root>");
+            Assert.Contains("🎁 Bonus ×2", restored.Value);
+            Assert.Equal(pair.GetRedemptionUrl(code.Code).AbsoluteUri, Assert.Single(restored.Elements("a")).Attribute("href")?.Value);
         }
     }
 
@@ -927,7 +934,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     [InlineData("https://name@game8.co/reward")]
     public async Task PetitPlanetCatalogAndPersistedDeliveriesKeepRewardsAsPlainText(string href)
     {
-        var reward = new PromoCodeReward("Energy & Power", 2, new Uri(href), null);
+        var reward = new PromoCodeReward("Energy & Power", 2, null);
         var code = Code("ALPHA") with { Rewards = [reward] };
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([code], null)));
         var card = Assert.Single(TelegramCards.Render("Codes", PetitPlanet, SubscriptionFormat.Link, [code]));
@@ -1159,7 +1166,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         {
             SourceDateAdded = "02-29",
             Note = new string('b', 2800),
-            Rewards = [new PromoCodeReward("Quartz", 3, new Uri("https://game8.co/item"), null)]
+            Rewards = [new PromoCodeReward("Quartz", 3, null)]
         };
         var subscription = store.Subscribe(Owner, PetitPlanet.Id, SubscriptionFormat.Text).Subscription;
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([first, second], null)));
@@ -1323,7 +1330,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         var code = Code("ALPHA") with
         {
             Note = string.Concat(Enumerable.Repeat("<&🌟", 1500)),
-            Rewards = [new PromoCodeReward("Polychrome", 120, null, new Uri("https://img.game8.co/icon.png"))]
+            Rewards = [new PromoCodeReward("Polychrome", 120, new Uri("https://img.game8.co/icon.png"))]
         };
 
         var cards = TelegramCards.Render("Коды", Pair, SubscriptionFormat.Text, [code]);
@@ -1344,38 +1351,63 @@ public sealed class TelegramInterfaceTests : IDisposable
     [Fact]
     public void CardsAndDeliveryPartsKeepTheSameRewardsWithinTheHtmlByteLimit()
     {
-        var pair = PetitPlanet with { GameName = "Other game" };
-        var rewardUrls = Enumerable.Range(1, 20)
-            .Select(index => new Uri($"https://game8.co/items/{index}?description={new string('a', 1800)}")).ToArray();
-        var oversizedUrl = new Uri($"https://game8.co/items/extra?description={new string('a', 3000)}");
-        var code = Code("ALPHA") with
+        var pair = PetitPlanet with
         {
-            Rewards = [.. rewardUrls.Select((url, index) => new PromoCodeReward($"Награда {index + 1}", 1, url, null)),
-                new PromoCodeReward("Бонус", 1, oversizedUrl, null)]
+            RedemptionUrlTemplate = $"https://example.test/redeem?token={new string('a', 1800)}&code={{code}}"
         };
-        var cards = TelegramCards.Render("Коды", pair, SubscriptionFormat.Link, [code]);
-        var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
+        var codes = Enumerable.Range(1, 20).Select(index => Code($"CODE{index}") with
+        {
+            Rewards = [new PromoCodeReward($"Награда {index}", 1, null)]
+        }).ToArray();
+        var cards = TelegramCards.Render("Коды", pair, SubscriptionFormat.Link, codes);
+        var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes,
+            codes.Select(code => new DeliveryItem(new DeliveryCode(code.Key, 1), code)).ToArray());
         var linkedParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Link))).ToArray();
         var textParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Text))).ToArray();
-        var expectedLinks = new[] { pair.GetRedemptionUrl(code.Code) }.Concat(rewardUrls).Select(url => url.AbsoluteUri);
+        var expectedLinks = codes.Select(code => pair.GetRedemptionUrl(code.Code).AbsoluteUri);
 
         Assert.True(cards.Count > 1);
         Assert.True(draft.Parts.Length > 1);
         Assert.Equal(expectedLinks, Links(cards));
         Assert.Equal(expectedLinks, Links(linkedParts));
-        Assert.Equal(rewardUrls.Select(url => url.AbsoluteUri), Links(textParts));
-        Assert.Contains("Бонус", string.Concat(linkedParts));
+        Assert.Empty(Links(textParts));
+        foreach (var parts in new[] { cards, linkedParts, textParts })
+        {
+            var displayedText = string.Join("\n", parts.Select(part => XElement.Parse($"<root>{part}</root>").Value));
+            Assert.All(codes, code => Assert.Contains(Assert.Single(code.Rewards).DisplayText + "\n", displayedText + "\n"));
+        }
         Assert.All(cards.Concat(linkedParts).Concat(textParts),
             html => Assert.InRange(Encoding.UTF8.GetByteCount(html), 1, TelegramCards.HtmlByteLimit));
 
-        var legacyHtml = "<b>Коды</b>\n" + string.Join("\n", rewardUrls.Select(url => $"<a href=\"{url.AbsoluteUri}\">Награда</a>"));
-        var restored = TelegramCards.PrepareSavedHtml(pair, legacyHtml);
+        var oversized = pair with { RedemptionUrlTemplate = $"https://example.test/redeem?token={new string('a', 3000)}&code={{code}}" };
+        var fallback = Assert.Single(TelegramCards.Render("Коды", oversized, SubscriptionFormat.Link, [codes[0]]));
+        Assert.Contains($"<code>{codes[0].Code}</code>", fallback);
+        Assert.DoesNotContain("<a ", fallback);
+
+        var oversizedSaved = "<b>Коды</b>\n" + string.Join("\n", codes.Select(code =>
+            $"<a href=\"{TelegramCards.Escape(pair.GetRedemptionUrl(code.Code).AbsoluteUri)}\">{code.Code}</a>"));
+        var restored = TelegramCards.PrepareSavedHtml(pair, oversizedSaved);
         Assert.InRange(Encoding.UTF8.GetByteCount(restored), 1, TelegramCards.HtmlByteLimit);
-        Assert.Equal("Коды\n" + string.Join("\n", Enumerable.Repeat("Награда", rewardUrls.Length)), restored);
+        Assert.Equal("Коды\n" + string.Join("\n", codes.Select(code => code.Code)), restored);
 
         static IEnumerable<string?> Links(IEnumerable<string> parts) => parts
             .SelectMany(part => XElement.Parse($"<root>{part}</root>").Elements("a"))
             .Select(anchor => anchor.Attribute("href")?.Value);
+    }
+
+    [Fact]
+    public void SavedLongRewardLinksAreRemovedWithoutRemovingOtherFormatting()
+    {
+        var pair = PetitPlanet with { GameName = "Other game" };
+        var codeLink = $"<a href=\"{pair.GetRedemptionUrl("ALPHA")}\">ALPHA</a>";
+        var rewards = Enumerable.Range(1, 20).Select(index =>
+            $"<a href=\"https://game8.co/items/{index}?description={new string('a', 1800)}\">Reward ×1</a>");
+        var legacyHtml = $"<b>Codes</b>\n{codeLink}\n" + string.Join("\n", rewards);
+        Assert.True(Encoding.UTF8.GetByteCount(legacyHtml) > TelegramCards.HtmlByteLimit);
+
+        var restored = TelegramCards.PrepareSavedHtml(pair, legacyHtml);
+
+        Assert.Equal($"<b>Codes</b>\n{codeLink}\n" + string.Join("\n", Enumerable.Repeat("Reward ×1", 20)), restored);
     }
 
     [Fact]
@@ -1553,7 +1585,7 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.True(store.ApplySnapshot(Pair.Id, FirstDay, 1, new PromoCodeSnapshot(codes, null)));
 
     private static PromoCode Code(string value) =>
-        new(value, value, null, [new PromoCodeReward("Polychrome", 120, null, null)], PromoCodeSection.Active, null, null, false);
+        new(value, value, null, [new PromoCodeReward("Polychrome", 120, null)], PromoCodeSection.Active, null, null, false);
 
     private static PromoCode Expired() =>
         Code("EXPIRED") with { Sections = PromoCodeSection.Livestream, DeclaredExpired = true, Note = "Game8 says <expired>." };

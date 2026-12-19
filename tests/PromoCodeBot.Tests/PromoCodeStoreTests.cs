@@ -482,6 +482,32 @@ public sealed class PromoCodeStoreTests : IDisposable
     }
 
     [Fact]
+    public void LegacyRewardUrlsAreIgnoredAndNotWrittenInNewSnapshots()
+    {
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE promo_codes SET rewards = $rewards WHERE pair_id = $pair;
+            """;
+        command.Parameters.AddWithValue("$pair", Pair);
+        command.Parameters.AddWithValue("$rewards", """
+            [{"Name":"Polychrome","Quantity":120,"Url":"https://game8.co/item","ImageUrl":"https://example.test/reward.png"}]
+            """);
+        Assert.Equal(1, command.ExecuteNonQuery());
+
+        var reward = Assert.Single(Assert.Single(store.GetCatalog(Pair).ActiveCodes).Rewards);
+        Assert.Equal("Polychrome ×120", reward.DisplayText);
+        Assert.Equal(new Uri("https://example.test/reward.png"), reward.ImageUrl);
+
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("ALPHA"))));
+        command.CommandText = "SELECT rewards FROM promo_codes WHERE pair_id = $pair;";
+        var stored = Assert.IsType<string>(command.ExecuteScalar());
+        Assert.DoesNotContain("\"Url\"", stored);
+        Assert.Contains("\"ImageUrl\"", stored);
+    }
+
+    [Fact]
     public void MetadataUpdatesAndDisappearanceKeepTheLatestBatchUntilAReappearance()
     {
         store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
@@ -502,7 +528,6 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal("(Asia Server)", code.Region);
         var reward = Assert.Single(code.Rewards);
         Assert.Equal(300, reward.Quantity);
-        Assert.Equal(new Uri("https://example.test/reward"), reward.Url);
         Assert.Equal(new Uri("https://example.test/reward.png"), reward.ImageUrl);
         Assert.Single(store.GetDueImmediateDeliveries(10));
 
@@ -757,7 +782,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
     private static PromoCode Code(string value, int quantity = 120, string? region = null) =>
         new(value, value.ToUpperInvariant(), region,
-            [new PromoCodeReward("Polychrome", quantity, new Uri("https://example.test/reward"), new Uri("https://example.test/reward.png"))],
+            [new PromoCodeReward("Polychrome", quantity, new Uri("https://example.test/reward.png"))],
             PromoCodeSection.Active, Note: null, ExpiresAt: null, DeclaredExpired: false);
 
     private static PromoCode ExpiredStream() =>
