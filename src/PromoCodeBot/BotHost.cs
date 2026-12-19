@@ -75,6 +75,11 @@ internal static class BotHost
             builder.Services.AddHostedService<TelegramDeliveryWorker>();
         }
 
+        if (config.GetValue<bool>("Health:Enabled"))
+        {
+            builder.Services.AddHostedService<BotHealthWorker>();
+        }
+
         return builder;
     }
 

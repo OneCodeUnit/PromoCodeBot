@@ -20,4 +20,7 @@ COPY --from=publish /app/publish/ ./
 RUN mkdir -p /app/data && chown "$APP_UID" /app/data
 
 USER $APP_UID
+ENV Health__Enabled=true
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=2 \
+    CMD test -n "$(find /tmp/promocodebot.heartbeat -mmin -2 -print 2>/dev/null)" || exit 1
 ENTRYPOINT ["dotnet", "PromoCodeBot.dll"]

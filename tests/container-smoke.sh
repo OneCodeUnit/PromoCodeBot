@@ -11,6 +11,7 @@ run_bot() {
   timeout --kill-after=5s 10s dotnet PromoCodeBot.dll > "$1" 2>&1 || result=$?
   cat "$1"
   test "$result" -eq 124
+  test -n "$(find /tmp/promocodebot.heartbeat -mmin -2 -print)"
 }
 run_bot /tmp/first.log
 grep -q 'Requesting promo codes' /tmp/first.log
