@@ -1450,9 +1450,12 @@ public sealed class TelegramInterfaceTests : IDisposable
         await worker.StartAsync(cancellation.Token);
         try
         {
-            var retry = await timerClock.Timers.Reader.ReadAsync(cancellation.Token);
-            Assert.Equal(TimeSpan.FromSeconds(problem == "throttled" ? 3 : 2), retry.DueAfter);
-            retry.Fire();
+            if (problem != "send")
+            {
+                var retry = await timerClock.Timers.Reader.ReadAsync(cancellation.Token);
+                Assert.Equal(TimeSpan.FromSeconds(problem == "throttled" ? 3 : 2), retry.DueAfter);
+                retry.Fire();
+            }
             await api.SecondPoll.Task.WaitAsync(cancellation.Token);
         }
         finally
@@ -1461,10 +1464,17 @@ public sealed class TelegramInterfaceTests : IDisposable
         }
 
         var warning = Assert.Single(logger.Messages);
-        Assert.Contains(problem == "send" ? "HandleUpdateError" : "PollingError", warning);
+        Assert.Contains(problem == "send" ? "update failed" : "PollingError", warning);
         Assert.Contains(problem == "send" ? "sendMessage after" : "getUpdates after", warning);
         Assert.Contains(expected, warning);
-        Assert.Contains(problem == "throttled" ? "Resuming in 3 s" : "Resuming in 2 s", warning);
+        if (problem == "send")
+        {
+            Assert.False(timerClock.Timers.Reader.TryRead(out _));
+        }
+        else
+        {
+            Assert.Contains(problem == "throttled" ? "Resuming in 3 s" : "Resuming in 2 s", warning);
+        }
         Assert.DoesNotContain("private-response", warning);
         Assert.DoesNotContain("123456789:", warning);
         Assert.DoesNotContain("9000000001", warning);

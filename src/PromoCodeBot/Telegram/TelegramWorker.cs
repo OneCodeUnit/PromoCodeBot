@@ -12,6 +12,8 @@ internal sealed class TelegramWorker(
     TimeProvider timeProvider,
     ILogger<TelegramWorker> logger) : BackgroundService
 {
+    private readonly ChatRequestLimit limit = new(timeProvider);
+
     private static readonly BotCommand[] Commands =
     [
         new("start", "Показать главное меню"),
@@ -33,12 +35,23 @@ internal sealed class TelegramWorker(
                 var identity = await bot.GetMe(stoppingToken);
                 await bot.DeleteWebhook(dropPendingUpdates: false, cancellationToken: stoppingToken);
                 await bot.SetMyCommands(Commands, scope: new BotCommandScopeAllPrivateChats(), cancellationToken: stoppingToken);
-                var handler = new DefaultUpdateHandler((_, update, token) => updates.HandleAsync(update, identity.Username, token),
+                var handler = new DefaultUpdateHandler((_, update, token) =>
+                {
+                    var chat = update.CallbackQuery?.From.Id ?? update.Message?.Chat.Id;
+                    return chat is { } id && limit.Allow(id)
+                        ? updates.HandleAsync(update, identity.Username, token) : Task.CompletedTask;
+                },
                     (_, exception, source, token) =>
                     {
                         if (source != HandleErrorSource.HandleUpdateError && exception is ApiRequestException { ErrorCode: 401 or 403 })
                         {
                             throw exception;
+                        }
+
+                        if (source == HandleErrorSource.HandleUpdateError)
+                        {
+                            logger.LogWarning("Telegram update failed ({Failure}).", TelegramApiClient.DescribeFailure(exception));
+                            return Task.CompletedTask;
                         }
 
                         return ReportAndWaitAsync(exception, source.ToString(), token);
