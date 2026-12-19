@@ -306,7 +306,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         database.Initialize(Moscow, Game8, OtherGame);
 
-        Assert.Equal(8L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(9L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name = 'current_codes';"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM promo_codes;"));
         Assert.Equal("ALPHA", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
@@ -361,7 +361,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(planPart, reopened.GetDeliveryPart(savedPlan.Id));
         Assert.Equal(check, reopened.GetLatestCheck(Pair));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
-        Assert.Equal(8L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(9L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'codes_*';"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
     }
@@ -392,7 +392,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, PetitPlanet);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(8L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(9L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM pragma_table_info('promo_codes') WHERE name = 'source_date_added' AND [notnull] = 0;"));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
         Assert.Equal("02-29", Assert.Single(reopened.GetCatalog(PetitPlanet.Id).ActiveCodes).SourceDateAdded);
@@ -587,7 +587,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(8L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(9L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
@@ -745,7 +745,16 @@ public sealed class PromoCodeStoreTests : IDisposable
                 """);
         }
 
-        ReadScalar("DROP TABLE promo_codes; PRAGMA user_version = 7;");
+        ReadScalar("""
+            DROP TRIGGER release_delivery_payload;
+            DROP INDEX delivery_payload_refs;
+            ALTER TABLE delivery_plans ADD COLUMN payload TEXT NOT NULL DEFAULT '[]';
+            UPDATE delivery_plans SET payload = (SELECT body FROM delivery_payloads WHERE id = delivery_plans.payload_id);
+            ALTER TABLE delivery_plans DROP COLUMN payload_id;
+            DROP TABLE delivery_payloads;
+            DROP TABLE promo_codes;
+            PRAGMA user_version = 7;
+            """);
     }
 
     private void RestoreVersionTwoQueueSchema()
@@ -814,7 +823,8 @@ public sealed class PromoCodeStoreTests : IDisposable
         ReadScalar($"""
             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < {count})
             INSERT INTO subscriptions (chat_id, pair_id, format) SELECT i, 'zzz-game8', 'text' FROM n;
-            INSERT INTO delivery_plans(subscription_id, payload, next_attempt_utc) SELECT id, '[]', 1 FROM subscriptions;
+            INSERT INTO delivery_payloads(id, body) VALUES(1, '[]');
+            INSERT INTO delivery_plans(subscription_id, payload_id, next_attempt_utc) SELECT id, 1, 1 FROM subscriptions;
             """);
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
@@ -844,5 +854,24 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         Assert.Null(store.GetNextDeliveryPlan());
         Assert.Single(store.GetDueHourlyDeliveries(clock.Now.AddDays(1)));
+    }
+
+    [Fact]
+    public void SharedPayloadSurvivesUntilLastSubscriptionIsDeleted()
+    {
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(OtherChat, Pair, SubscriptionFormat.Link);
+        store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA")));
+        foreach (var job in store.GetDueImmediateDeliveries(2))
+        {
+            store.PlanDelivery([job], (_, items) => new DeliveryDraft("Heading",
+                [[new DeliveryFragment(Assert.Single(items).Identity, "text", "link")]]));
+        }
+
+        Assert.Equal(1L, ReadScalar("SELECT count(*) FROM delivery_payloads;"));
+        store.DeleteChatData(Chat);
+        Assert.Equal(1L, ReadScalar("SELECT count(*) FROM delivery_payloads;"));
+        store.DeleteChatData(OtherChat);
+        Assert.Equal(0L, ReadScalar("SELECT count(*) FROM delivery_payloads;"));
     }
 }

@@ -142,10 +142,13 @@ public sealed partial class PromoCodeStore
         }
         else
         {
+            using var save = transaction.Command(
+                "INSERT INTO delivery_payloads(body) VALUES ($payload) ON CONFLICT(body) DO NOTHING;", ("$payload", payload));
+            save.ExecuteNonQuery();
             using var insert = transaction.Command(
                 """
-                INSERT INTO delivery_plans (subscription_id, payload, next_attempt_utc)
-                VALUES ($subscription, $payload, $now) RETURNING id;
+                INSERT INTO delivery_plans (subscription_id, payload_id, next_attempt_utc)
+                SELECT $subscription, id, $now FROM delivery_payloads WHERE body = $payload RETURNING id;
                 """, ("$subscription", first.Subscription.Id), ("$payload", payload),
                 ("$now", timeProvider.GetUtcNow().UtcTicks));
             var id = (long)insert.ExecuteScalar()!;
@@ -216,9 +219,10 @@ public sealed partial class PromoCodeStore
         var now = timeProvider.GetUtcNow();
         using var command = transaction.Command(
             """
-            SELECT s.id, s.chat_id, s.pair_id, s.format, p.payload, p.next_part, p.failures
+            SELECT s.id, s.chat_id, s.pair_id, s.format, content.body, p.next_part, p.failures
             FROM delivery_plans p JOIN subscriptions s ON s.id = p.subscription_id
             LEFT JOIN delivery_chat_state d ON d.chat_id = s.chat_id
+            JOIN delivery_payloads content ON content.id = p.payload_id
             WHERE p.id = $id AND p.next_attempt_utc <= $now
                 AND COALESCE(d.next_send_utc, 0) <= $now AND COALESCE(d.blocked, 0) = 0;
             """, ("$id", planId), ("$now", now.UtcTicks));
