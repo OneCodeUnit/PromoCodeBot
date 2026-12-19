@@ -14,15 +14,18 @@ public sealed class PromoCodePairTests
         Assert.Equal($"https://zenless.hoyoverse.com/redemption?code={escapedCode}&lang=ru-ru", url.AbsoluteUri);
     }
 
-    [Fact]
-    public void PetitPlanetUsesItsOwnGame8ArticleAndRedemptionPage()
+    [Theory]
+    [InlineData("zzz-game8", "Zenless-Zone-Zero/archives/435683", "zenless.hoyoverse.com/redemption")]
+    [InlineData("petit-planet-game8", "Petit-Planet/archives/636577", "planet.hoyoverse.com/ru-ru/redeem")]
+    [InlineData("genshin-impact-game8", "Genshin-Impact/archives/304759", "genshin.hoyoverse.com/ru/gift")]
+    [InlineData("honkai-star-rail-game8", "Honkai-Star-Rail/archives/410296", "hsr.hoyoverse.com/gift")]
+    public void ArticleAndRedemptionBelongToGame(string id, string article, string redemption)
     {
-        var pair = PromoCodePair.PetitPlanetGame8;
-
-        Assert.Equal("petit-planet-game8", pair.Id);
+        PromoCodePair[] pairs = [PromoCodePair.ZenlessZoneZeroGame8, PromoCodePair.PetitPlanetGame8,
+            PromoCodePair.GenshinImpactGame8, PromoCodePair.HonkaiStarRailGame8];
+        var pair = Assert.Single(pairs, candidate => candidate.Id == id);
         Assert.Equal("game8", pair.SourceId);
-        Assert.Equal("https://game8.co/games/Petit-Planet/archives/636577", pair.SourceUrl.AbsoluteUri);
-        Assert.Equal("https://planet.hoyoverse.com/ru-ru/redeem?code=PTPL1204%26test",
-            pair.GetRedemptionUrl("PTPL1204&test").AbsoluteUri);
+        Assert.Equal($"https://game8.co/games/{article}", pair.SourceUrl.AbsoluteUri);
+        Assert.StartsWith($"https://{redemption}?code=PTPL1204%26test", pair.GetRedemptionUrl("PTPL1204&test").AbsoluteUri);
     }
 }
