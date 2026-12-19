@@ -575,4 +575,12 @@ public sealed class Game8PageParserTests
     private static Task<string> ReadFixture(string name) =>
         File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", name),
             TestContext.Current.CancellationToken);
+
+    [Fact]
+    public void RejectsExcessiveCodeLengthAndRowCount()
+    {
+        Assert.Throws<InvalidDataException>(() => parser.Parse(PetitPlanetPage(PetitPlanetRow(new string('A', 129))), PetitPlanet));
+        var rows = string.Concat(Enumerable.Range(1, 501).Select(i => PetitPlanetRow($"CODE{i}")));
+        Assert.Throws<InvalidDataException>(() => parser.Parse(PetitPlanetPage(rows), PetitPlanet));
+    }
 }
