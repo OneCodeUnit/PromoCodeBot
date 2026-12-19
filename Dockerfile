@@ -16,6 +16,12 @@ FROM mcr.microsoft.com/dotnet/runtime:11.0 AS final
 WORKDIR /app
 LABEL org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0"
 
+# The bot runs dotnet directly and does not use Ubuntu's standalone Pebble supervisor.
+RUN rm -f /usr/bin/pebble \
+    && apt-get update --error-on=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade --no-install-recommends login.defs passwd \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=publish /app/publish/ ./
 RUN mkdir -p /app/data && chown "$APP_UID" /app/data
 
