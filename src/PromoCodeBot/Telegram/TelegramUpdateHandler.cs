@@ -3,6 +3,7 @@ using System.Text;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Storage;
 using Telegram.Bot;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Telegram.Bot.Types.ReplyMarkups;
@@ -40,7 +41,15 @@ internal sealed class TelegramUpdateHandler(
                 return;
             }
 
-            await bot.AnswerCallbackQuery(callback.Id, cancellationToken: cancellationToken);
+            try
+            {
+                await bot.AnswerCallbackQuery(callback.Id, cancellationToken: cancellationToken);
+            }
+            catch (ApiRequestException error) when (error.ErrorCode == 400 &&
+                fields[0] is "hour" or "menu" or "codes" or "new" or "card" or "notifications" or "subscriptions" or "pair")
+            {
+                // Истёк срок ответа на кнопку. Разрешены только навигация и идемпотентный выбор часа.
+            }
             await HandleActionAsync(new ChatTarget(origin.Chat.Id, origin.MessageId, cancellationToken), fields);
         }
         else if (update.Message is { Chat.Type: ChatType.Private, Text: { } text } message &&

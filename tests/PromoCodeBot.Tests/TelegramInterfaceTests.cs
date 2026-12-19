@@ -1729,4 +1729,16 @@ public sealed class TelegramInterfaceTests : IDisposable
         Assert.Contains("GAMMA", Text(api.Last("sendMessage")));
         Assert.Null(store.GetNextDeliveryPlan());
     }
+
+    [Fact]
+    public async Task FailedAcknowledgementAllowsHourButNotDeletion()
+    {
+        api.AuthorizationFailure = ("answerCallbackQuery", HttpStatusCode.BadRequest);
+        await Callback("hour:18");
+        Assert.Equal(18, store.GetNotificationHour(Owner));
+        const string confirm = "confirm-delete-data";
+        var markup = new InlineKeyboardMarkup([[InlineKeyboardButton.WithCallbackData("Удалить", confirm)]]);
+        await Assert.ThrowsAsync<ApiRequestException>(() => Callback(confirm, markup: markup));
+        Assert.Equal(18, store.GetNotificationHour(Owner));
+    }
 }
