@@ -862,6 +862,43 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Fact]
+    public void PetitPlanetRewardsArePlainTextInBothFormatsAcrossSources()
+    {
+        foreach (var pair in new[] { PetitPlanet, PetitPlanet with
+        {
+            Id = "planet-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/")
+        } })
+        {
+            var code = Code("ALPHA") with
+            {
+                Rewards = [new PromoCodeReward("Quartz", 3, pair.SourceUrl, null),
+                    new PromoCodeReward("Bonus", 2, pair.SourceUrl, null)]
+            };
+            var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
+            var fragment = Assert.Single(Assert.Single(draft.Parts));
+            var textCard = Assert.Single(TelegramCards.Render("Codes", pair, SubscriptionFormat.Text, [code]));
+            var linkCard = Assert.Single(TelegramCards.Render("Codes", pair, SubscriptionFormat.Link, [code]));
+
+            foreach (var html in new[] { textCard, fragment.Text, linkCard, fragment.Link })
+            {
+                var markup = XElement.Parse($"<root>{html}</root>");
+                Assert.Contains("💎 Кварц ×3\n🎁 Bonus ×2", markup.Value);
+                if (html == textCard || html == fragment.Text)
+                {
+                    Assert.Empty(markup.Elements("a"));
+                    Assert.Equal("ALPHA", Assert.Single(markup.Elements("code")).Value);
+                }
+                else
+                {
+                    var anchor = Assert.Single(markup.Elements("a"));
+                    Assert.Equal(pair.GetRedemptionUrl(code.Code).AbsoluteUri, anchor.Attribute("href")?.Value);
+                    Assert.Equal(code.Code, anchor.Value);
+                }
+            }
+        }
+    }
+
+    [Fact]
     public async Task SavedZzzDeliveryLocalizesRewardsAndKeepsOnlyTheRedemptionLink()
     {
         Apply(Code("ALPHA"));
@@ -883,11 +920,12 @@ public sealed class TelegramInterfaceTests : IDisposable
     }
 
     [Theory]
+    [InlineData("https://game8.co/item")]
     [InlineData("https://elsewhere.example/reward")]
     [InlineData("https://game8.co.example/reward")]
     [InlineData("https://game8.co:8443/reward")]
     [InlineData("https://name@game8.co/reward")]
-    public async Task CatalogAndPersistedDeliveriesKeepUntrustedRewardsAsPlainText(string href)
+    public async Task PetitPlanetCatalogAndPersistedDeliveriesKeepRewardsAsPlainText(string href)
     {
         var reward = new PromoCodeReward("Energy & Power", 2, new Uri(href), null);
         var code = Code("ALPHA") with { Rewards = [reward] };
@@ -1162,10 +1200,9 @@ public sealed class TelegramInterfaceTests : IDisposable
         var markup = XElement.Parse($"<root>{message}</root>");
         Assert.Contains("💎 Кварц ×3", markup.Value);
         Assert.Contains("🪙 Монетка ×5\n🎺 Чудесный морской рожок ×2", markup.Value);
-        Assert.Equal(
-            [("https://planet.hoyoverse.com/ru-ru/redeem?code=BETA", "BETA"), ("https://game8.co/item", "Кварц ×3"),
-                ("https://game8.co/coin", "Монетка ×5")],
-            markup.Elements("a").Select(element => (element.Attribute("href")?.Value, element.Value)));
+        var anchor = Assert.Single(markup.Elements("a"));
+        Assert.Equal("https://planet.hoyoverse.com/ru-ru/redeem?code=BETA", anchor.Attribute("href")?.Value);
+        Assert.Equal("BETA", anchor.Value);
         Assert.InRange(markup.Value.Length, 1, 4096);
         Assert.Null(reopened.GetNextDeliveryPlan());
         Assert.Equal(2, api.Count("sendMessage"));
@@ -1307,6 +1344,7 @@ public sealed class TelegramInterfaceTests : IDisposable
     [Fact]
     public void CardsAndDeliveryPartsKeepTheSameRewardsWithinTheHtmlByteLimit()
     {
+        var pair = PetitPlanet with { GameName = "Other game" };
         var rewardUrls = Enumerable.Range(1, 20)
             .Select(index => new Uri($"https://game8.co/items/{index}?description={new string('a', 1800)}")).ToArray();
         var oversizedUrl = new Uri($"https://game8.co/items/extra?description={new string('a', 3000)}");
@@ -1315,11 +1353,11 @@ public sealed class TelegramInterfaceTests : IDisposable
             Rewards = [.. rewardUrls.Select((url, index) => new PromoCodeReward($"Награда {index + 1}", 1, url, null)),
                 new PromoCodeReward("Бонус", 1, oversizedUrl, null)]
         };
-        var cards = TelegramCards.Render("Коды", PetitPlanet, SubscriptionFormat.Link, [code]);
-        var draft = TelegramCards.Plan(PetitPlanet, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
+        var cards = TelegramCards.Render("Коды", pair, SubscriptionFormat.Link, [code]);
+        var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
         var linkedParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Link))).ToArray();
         var textParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Text))).ToArray();
-        var expectedLinks = new[] { PetitPlanet.GetRedemptionUrl(code.Code) }.Concat(rewardUrls).Select(url => url.AbsoluteUri);
+        var expectedLinks = new[] { pair.GetRedemptionUrl(code.Code) }.Concat(rewardUrls).Select(url => url.AbsoluteUri);
 
         Assert.True(cards.Count > 1);
         Assert.True(draft.Parts.Length > 1);
@@ -1331,7 +1369,7 @@ public sealed class TelegramInterfaceTests : IDisposable
             html => Assert.InRange(Encoding.UTF8.GetByteCount(html), 1, TelegramCards.HtmlByteLimit));
 
         var legacyHtml = "<b>Коды</b>\n" + string.Join("\n", rewardUrls.Select(url => $"<a href=\"{url.AbsoluteUri}\">Награда</a>"));
-        var restored = TelegramCards.PrepareSavedHtml(PetitPlanet, legacyHtml);
+        var restored = TelegramCards.PrepareSavedHtml(pair, legacyHtml);
         Assert.InRange(Encoding.UTF8.GetByteCount(restored), 1, TelegramCards.HtmlByteLimit);
         Assert.Equal("Коды\n" + string.Join("\n", Enumerable.Repeat("Награда", rewardUrls.Length)), restored);
 

@@ -265,6 +265,7 @@ internal static class TelegramCards
 
     private static bool IsRewardUrl(PromoCodePair pair, Uri? uri) =>
         pair.GameName != PromoCodePair.ZenlessZoneZeroGame8.GameName &&
+        pair.GameName != PromoCodePair.PetitPlanetGame8.GameName &&
         pair.GameName != PromoCodePair.GenshinImpactGame8.GameName &&
         pair.GameName != PromoCodePair.HonkaiStarRailGame8.GameName &&
         uri is { IsAbsoluteUri: true, Scheme: "https", UserInfo.Length: 0, IsDefaultPort: true } &&
