@@ -136,7 +136,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
             : Reply(HttpStatusCode.OK, url == PetitPlanet.SourceUrl ? planetHtml : zzzHtml));
         using var client = new HttpClient(handler);
         var schedule = ReadPersistedSchedule();
-        using var worker = new Worker(CreateCheck(client, storage, schedule), [Pair, PetitPlanet], clock);
+        using var worker = CreateGame8Worker(client, storage, schedule);
 
         var retryAt = clock.Now.AddHours(1);
         Assert.Equal(retryAt, await worker.RunDueChecksAsync(token));
@@ -149,7 +149,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         fail = false;
         var reopenedStore = OpenStore(Pair, PetitPlanet);
         var reopenedSchedule = ReadPersistedSchedule();
-        using var restarted = new Worker(CreateCheck(client, reopenedStore, reopenedSchedule), [Pair, PetitPlanet], clock);
+        using var restarted = CreateGame8Worker(client, reopenedStore, reopenedSchedule);
         clock.Now = retryAt.AddTicks(-1);
         Assert.Equal(retryAt, await restarted.RunDueChecksAsync(token));
         Assert.Equal(2, handler.Requests.Count);
@@ -179,7 +179,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         var schedule = ReadPersistedSchedule();
         var handler = new RoutingHandler(_ => Reply(HttpStatusCode.OK, html));
         using var client = new HttpClient(handler);
-        using var worker = new Worker(CreateCheck(client, reopened, schedule), [Pair, PetitPlanet], clock);
+        using var worker = CreateGame8Worker(client, reopened, schedule);
 
         var due = await worker.RunDueChecksAsync(token);
 
@@ -551,6 +551,9 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
 
     private DailyCheckSchedule ReadPersistedSchedule() =>
         DailyCheckSchedule.WithJitter(new TimeOnly(9, 0), Moscow, new SqliteDatabase(path, DatabaseKey).ReadScheduleSeed());
+
+    private Worker CreateGame8Worker(HttpClient client, PromoCodeStore storage, DailyCheckSchedule schedule) =>
+        new(CreateCheck(client, storage, schedule), [Pair, PetitPlanet], clock);
 
     private ScheduledPromoCodeCheck CreateCheck(HttpClient client, PromoCodeStore storage, DailyCheckSchedule? schedule = null) =>
         new([new Game8Source(new Game8PageClient(client), new Game8PageParser())], storage, schedule ?? Schedule, clock,
