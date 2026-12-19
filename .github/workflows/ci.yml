@@ -57,22 +57,7 @@ jobs:
       - name: Start the container as non-root and check the encrypted database
         shell: bash
         run: |
-          volume=$(docker volume create)
-          trap 'docker volume rm "$volume"' EXIT
-          docker run --rm --network none --mount "type=volume,source=$volume,target=/app/data" \
-            --entrypoint /bin/sh promocodebot:ci -ec '
-              test "$(id -u)" -ne 0
-              test -w /app/data
-              test -s /app/LICENSE
-              grep -Fxq "Required Notice: Copyright (c) 2026 Maksim (https://github.com/OneCodeUnit/PromoCodeBot)" /app/LICENSE
-              export Storage__DatabaseKeyFile=$(mktemp)
-              head -c 32 /dev/urandom | base64 > "$Storage__DatabaseKeyFile"
-              result=0
-              timeout --kill-after=5s 10s dotnet PromoCodeBot.dll || result=$?
-              test "$result" -eq 124
-              test -s /app/data/promocodebot.db
-              test "$(head -c 15 /app/data/promocodebot.db | od -An -tx1)" != " 53 51 4c 69 74 65 20 66 6f 72 6d 61 74 20 33"
-            '
+          docker run --rm -i --network none --entrypoint /bin/sh promocodebot:ci -s < tests/container-smoke.sh
       - name: Select a release tag
         id: release
         if: github.event_name == 'push' && github.ref_type == 'tag'
