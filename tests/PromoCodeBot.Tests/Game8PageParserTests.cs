@@ -61,15 +61,23 @@ public sealed class Game8PageParserTests
             snapshot.Codes[^1].Rewards.Select(reward => reward.DisplayText));
     }
 
-    [Fact]
-    public async Task StarRailReadsTheLivestreamListWhenItAppearsBeforeTheArchive()
+    [Theory]
+    [InlineData("Livestream Redeem Codes", true)]
+    [InlineData("Livestream Codes", true)]
+    [InlineData("Special gifts", false)]
+    public async Task StarRailReadsTheLivestreamListWhenItAppearsBeforeTheArchive(string heading, bool recognized)
     {
         var html = await ReadFixture("honkai-star-rail-codes.html");
         var start = html.IndexOf("<h3>HSR 4.7 Livestream Redeem Codes</h3>", StringComparison.Ordinal);
         var end = html.IndexOf("<p class=\"a-paragraph\"><a ", start, StringComparison.Ordinal);
         var streamSection = html[start..end].Replace("expired on", "expire on", StringComparison.Ordinal);
         var instructions = html.IndexOf("<h2>How to Redeem", StringComparison.Ordinal);
-        var activeStreamHtml = html.Insert(instructions, streamSection);
+        var activeStreamHtml = html.Insert(instructions, streamSection.Replace("Livestream Redeem Codes", heading));
+        if (!recognized)
+        {
+            Assert.Throws<InvalidDataException>(() => parser.Parse(activeStreamHtml, PromoCodePair.HonkaiStarRailGame8));
+            return;
+        }
 
         var snapshot = parser.Parse(activeStreamHtml, PromoCodePair.HonkaiStarRailGame8);
 

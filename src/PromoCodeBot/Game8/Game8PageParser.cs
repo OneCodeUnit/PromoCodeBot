@@ -119,7 +119,7 @@ public sealed class Game8PageParser
     {
         var genshin = pair.Id == PromoCodePair.GenshinImpactGame8.Id;
         var livestreamHeading = FindHeading(codeChapters, genshin ? "h2" : "h2, h3",
-            genshin ? @"\A[0-9]+(?:\.[0-9]+)* Special Program Codes\z" : @"\AHSR [0-9]+(?:\.[0-9]+)* Livestream Redeem Codes\z",
+            genshin ? @"\A[0-9]+(?:\.[0-9]+)* Special Program Codes\z" : @"\AHSR [0-9]+(?:\.[0-9]+)* Livestream (?:Redeem )?Codes\z",
             "special program codes", required: false);
         IElement[] streamBlocks = [];
         PromoCode[] streamCodes = [];
@@ -145,6 +145,14 @@ public sealed class Game8PageParser
             }
 
             streamCodes = streamCodes.Select(code => code with { Note = note, ExpiresAt = deadline }).ToArray();
+        }
+
+        if (!genshin && codeChapters.Any(block => block.LocalName == "ul" &&
+            block.QuerySelectorAll("a[href]").Any(link =>
+                ReadWebUrl(pair.SourceUrl, link.GetAttribute("href"))?.Host == pair.GetRedemptionUrl("").Host) &&
+            (livestreamHeading < 0 || !blocks[(livestreamHeading + 1)..FindBoundary(blocks, livestreamHeading, "h1", "h2", "h3", "h4")].Contains(block))))
+        {
+            throw new InvalidDataException("Unrecognized Star Rail redemption list outside the livestream section.");
         }
 
         return (streamCodes, streamBlocks);
