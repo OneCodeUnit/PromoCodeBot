@@ -120,9 +120,9 @@ internal sealed class TelegramDeliveryWorker(
         catch (ApiRequestException exception) when (exception.ErrorCode is >= 400 and < 500)
         {
             var attemptedAt = RecordAttempt();
-            store.CancelDeliveryPlan(part, attemptedAt + ChatInterval);
-            logger.LogWarning("Telegram cancelled promo code notification {PlanId} for {PairId} (API status {Status}).",
-                part.PlanId, pair.Id, exception.ErrorCode);
+            store.CompleteDeliveryPart(part, attemptedAt + ChatInterval, rejected: true);
+            logger.LogWarning("Telegram rejected part {Part} of notification {PlanId} for {PairId} (API status {Status}).",
+                part.Index + 1, part.PlanId, pair.Id, exception.ErrorCode);
         }
         catch (Exception exception) when (!token.IsCancellationRequested &&
             exception is ApiRequestException or RequestException or HttpRequestException or OperationCanceledException)

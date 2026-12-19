@@ -1711,4 +1711,22 @@ public sealed class TelegramInterfaceTests : IDisposable
         public static HttpResponseMessage Reply(HttpStatusCode status, string json) =>
             new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
     }
+
+    [Fact]
+    public async Task BadRequestPreservesRemainingParts()
+    {
+        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        Apply(new[] { "ALPHA", "BETA", "GAMMA" }.Select(name => Code(name) with { Note = new string('a', 2800) }).ToArray());
+        using var worker = CreateDeliveryWorker();
+        for (var index = 0; index < 3; index++)
+        {
+            api.AuthorizationFailure = index == 1 ? ("sendMessage", HttpStatusCode.BadRequest) : null;
+            await worker.RunOneAsync(TestContext.Current.CancellationToken);
+            clock.Now = clock.Now.AddSeconds(1);
+        }
+
+        Assert.Equal(3, api.Count("sendMessage"));
+        Assert.Contains("GAMMA", Text(api.Last("sendMessage")));
+        Assert.Null(store.GetNextDeliveryPlan());
+    }
 }

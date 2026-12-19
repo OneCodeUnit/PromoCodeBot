@@ -36,6 +36,17 @@ internal sealed class TelegramMessages(ITelegramBotClient bot)
     }
 
     /// <summary>Отправляет HTML-сообщение в чат без предпросмотра ссылок.</summary>
-    public Task SendTextAsync(long chatId, string html, CancellationToken token) =>
-        bot.SendMessage(chatId, html, parseMode: ParseMode.Html, linkPreviewOptions: DisabledPreview, cancellationToken: token);
+    public async Task SendTextAsync(long chatId, string html, CancellationToken token)
+    {
+        try
+        {
+            await bot.SendMessage(chatId, html, parseMode: ParseMode.Html, linkPreviewOptions: DisabledPreview, cancellationToken: token);
+        }
+        catch (ApiRequestException error) when (error.ErrorCode == 400 &&
+            error.Message.Contains("can't parse entities", StringComparison.OrdinalIgnoreCase))
+        {
+            var text = System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", ""));
+            await bot.SendMessage(chatId, text, linkPreviewOptions: DisabledPreview, cancellationToken: token);
+        }
+    }
 }

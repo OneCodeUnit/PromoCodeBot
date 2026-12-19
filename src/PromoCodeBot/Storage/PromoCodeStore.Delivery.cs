@@ -181,14 +181,14 @@ public sealed partial class PromoCodeStore
         return new DeliveryPart(planId, subscription, index, draft.Parts.Length, failures, html);
     }
 
-    internal void CompleteDeliveryPart(DeliveryPart part, DateTimeOffset? nextChatSend)
+    internal void CompleteDeliveryPart(DeliveryPart part, DateTimeOffset? nextChatSend, bool rejected = false)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         ApplyChatCooldown(transaction, part.Subscription, nextChatSend);
         if (part.Index + 1 == part.Count)
         {
-            FinishDeliveryPlan(transaction, part, "delivered");
+            FinishDeliveryPlan(transaction, part, rejected ? "cancelled" : "delivered");
         }
         else
         {
