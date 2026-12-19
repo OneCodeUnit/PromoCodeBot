@@ -53,10 +53,40 @@ public sealed partial class PromoCodeStore
 
         var first = group[0];
         using var connection = database.Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
+        while (true)
+        {
+            (List<long> Jobs, DeliveryItem[] Items) snapshot;
+            using (var read = connection.BeginTransaction(deferred: true))
+            {
+                snapshot = ReadPlanInput(read, group);
+            }
+
+            if (snapshot.Jobs.Count == 0)
+            {
+                return;
+            }
+
+            var payload = snapshot.Items.Length == 0 ? null :
+                JsonSerializer.Serialize(render(first.Kind, snapshot.Items), StoredJson);
+            using var transaction = connection.BeginTransaction(deferred: false);
+            var (jobs, items) = ReadPlanInput(transaction, group);
+            if (!jobs.SequenceEqual(snapshot.Jobs) || !SameItems(items, snapshot.Items))
+            {
+                continue;
+            }
+
+            SavePlan(transaction, first, jobs, payload);
+            transaction.Commit();
+            return;
+        }
+    }
+
+    private (List<long>, DeliveryItem[]) ReadPlanInput(SqliteTransaction transaction, IReadOnlyList<PendingDelivery> group)
+    {
+        var first = group[0];
         if (IsDeliveryBlocked(transaction, first.Subscription.ChatId))
         {
-            return;
+            return ([], []);
         }
 
         var now = timeProvider.GetUtcNow();
@@ -85,13 +115,24 @@ public sealed partial class PromoCodeStore
 
         if (jobs.Count == 0)
         {
-            return;
+            return ([], []);
         }
 
         var current = ReadActiveDeliverableCodes(transaction, first.Subscription.PairId, now);
         var items = plannedCodes.Distinct().Where(current.ContainsKey)
             .Select(identity => new DeliveryItem(identity, current[identity])).ToArray();
-        if (items.Length == 0)
+        return (jobs, items);
+    }
+
+    private static bool SameItems(DeliveryItem[] items, DeliveryItem[] previous) =>
+        items.Length == previous.Length && items.Zip(previous).All(pair =>
+            pair.First.Identity == pair.Second.Identity &&
+            pair.First.Code.Rewards.SequenceEqual(pair.Second.Code.Rewards) &&
+            (pair.First.Code with { Rewards = pair.Second.Code.Rewards }) == pair.Second.Code);
+
+    private void SavePlan(SqliteTransaction transaction, PendingDelivery first, List<long> jobs, string? payload)
+    {
+        if (payload is null)
         {
             using var finish = transaction.Command(
                 "UPDATE delivery_queue SET state = 'delivered' WHERE id IN (SELECT value FROM json_each($ids));",
@@ -101,13 +142,12 @@ public sealed partial class PromoCodeStore
         }
         else
         {
-            var draft = render(first.Kind, items);
             using var insert = transaction.Command(
                 """
                 INSERT INTO delivery_plans (subscription_id, payload, next_attempt_utc)
                 VALUES ($subscription, $payload, $now) RETURNING id;
-                """, ("$subscription", first.Subscription.Id), ("$payload", JsonSerializer.Serialize(draft, StoredJson)),
-                ("$now", now.UtcTicks));
+                """, ("$subscription", first.Subscription.Id), ("$payload", payload),
+                ("$now", timeProvider.GetUtcNow().UtcTicks));
             var id = (long)insert.ExecuteScalar()!;
             using var attach = transaction.Command(
                 """
@@ -116,8 +156,6 @@ public sealed partial class PromoCodeStore
                 """, ("$plan", id), ("$ids", JsonSerializer.Serialize(jobs)));
             attach.ExecuteNonQuery();
         }
-
-        transaction.Commit();
     }
 
     internal const string ReadyPlanSql = """

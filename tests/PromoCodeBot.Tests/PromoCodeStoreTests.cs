@@ -830,4 +830,19 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.DoesNotContain(details, line => line.Contains("TEMP B-TREE"));
         Assert.Equal(1, store.GetNextDeliveryPlan()?.Id);
     }
+
+    [Fact]
+    public void ReschedulingDuringRenderInvalidatesThePreparedPlan()
+    {
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA")));
+        store.PlanDelivery(store.GetDueImmediateDeliveries(1), (_, _) =>
+        {
+            Assert.True(store.SetNotificationHour(Chat, 18));
+            return new DeliveryDraft("obsolete", []);
+        });
+
+        Assert.Null(store.GetNextDeliveryPlan());
+        Assert.Single(store.GetDueHourlyDeliveries(clock.Now.AddDays(1)));
+    }
 }
