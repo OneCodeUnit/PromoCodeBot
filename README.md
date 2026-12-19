@@ -1,5 +1,13 @@
 # PromoCodeBot
 
+[![CI](https://github.com/OneCodeUnit/PromoCodeBot/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/OneCodeUnit/PromoCodeBot/actions/workflows/ci.yml?query=branch%3Amaster)
+[![Тесты](https://onecodeunit.github.io/PromoCodeBot/badges/tests.svg)](https://github.com/OneCodeUnit/PromoCodeBot/actions/workflows/ci.yml?query=branch%3Amaster)
+[![Покрытие строк PromoCodeBot](https://onecodeunit.github.io/PromoCodeBot/badges/coverage.svg)](https://github.com/OneCodeUnit/PromoCodeBot/actions/workflows/ci.yml?query=branch%3Amaster)
+[![Trivy — HIGH и CRITICAL с доступным исправлением](https://onecodeunit.github.io/PromoCodeBot/badges/security.svg)](https://github.com/OneCodeUnit/PromoCodeBot/actions/workflows/ci.yml?query=branch%3Amaster)
+[![Последняя стабильная версия](https://onecodeunit.github.io/PromoCodeBot/badges/version.svg)](https://github.com/OneCodeUnit/PromoCodeBot/tags)
+[![.NET](https://onecodeunit.github.io/PromoCodeBot/badges/dotnet.svg)](Directory.Build.props)
+[![Лицензия](https://onecodeunit.github.io/PromoCodeBot/badges/license.svg)](LICENSE)
+
 Telegram-бот для промокодов **Zenless Zone Zero**, **Petit Planet**, **Genshin Impact** и **Honkai: Star Rail**. Показывает коды из Game8 и присылает новые по подписке. В чате можно скопировать код или открыть страницу активации.
 
 **[Открыть @hoyogamescodebot в Telegram](https://t.me/hoyogamescodebot)** · [Политика конфиденциальности](PRIVACY.md)

@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,18 +12,21 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     outputs:
+      badges: ${{ steps.badges.outputs.ready }}
       release-version: ${{ steps.release.outputs.version }}
       revision: ${{ steps.release.outputs.revision }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
       - run: dotnet restore --no-http-cache -p:ContinuousIntegrationBuild=true
       - run: dotnet build -c Release --no-restore -p:ContinuousIntegrationBuild=true
-      - run: dotnet test -c Release --no-build --collect "Code Coverage;Format=cobertura" --results-directory TestResults/review
+      - id: tests
+        run: dotnet test -c Release --no-build --logger "trx;LogFileName=tests.trx" --collect "Code Coverage;Format=cobertura" --results-directory TestResults/review
       - name: Save Cobertura coverage
         uses: actions/upload-artifact@v7
         with:
@@ -54,13 +58,21 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
       - name: Scan the built image for fixable high and critical vulnerabilities
+        id: scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: promocodebot:ci
           scanners: vuln
+          format: json
+          output: TestResults/review/trivy.json
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
+      - name: List security findings
+        if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
+        run: |
+          jq -r '.Results[] | .Target as $target | .Vulnerabilities[]? |
+            [$target, .Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv' TestResults/review/trivy.json
       - name: Start the container as non-root and check the encrypted database
         shell: bash
         run: |
@@ -89,6 +101,44 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+      - name: Generate badges for the current master revision
+        id: badges
+        if: >-
+          !cancelled() && github.event_name != 'pull_request' &&
+          (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne (git rev-parse origin/master)) { return }
+          ./.github/scripts/badges.ps1 -Tests '${{ steps.tests.outcome }}' -Scan '${{ steps.scan.outcome }}'
+          'ready=true' >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-pages-artifact@v5
+        if: ${{ !cancelled() && steps.badges.outputs.ready == 'true' }}
+        with:
+          path: artifacts/pages
+
+  badges:
+    needs: build-and-test
+    if: ${{ !cancelled() && needs.build-and-test.outputs.badges == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    environment: github-pages
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Check that master has not advanced
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)
+          if [[ "$head" == "$GITHUB_SHA" ]]; then echo "deploy=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/deploy-pages@v5
+        if: steps.current.outputs.deploy == 'true'
 
   publish:
     runs-on: ubuntu-latest
