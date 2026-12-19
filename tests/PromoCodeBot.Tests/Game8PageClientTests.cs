@@ -130,4 +130,13 @@ public sealed class Game8PageClientTests
             return Task.FromResult(response);
         }
     }
+
+    [Fact]
+    public async Task RedirectIsRejectedWithoutReplacingTheArticle()
+    {
+        using var http = CreateClient(HttpStatusCode.Redirect, "redirect");
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            new Game8PageClient(http).GetHtmlAsync(Pair, TestContext.Current.CancellationToken));
+        Assert.Equal(HttpStatusCode.Redirect, error.StatusCode);
+    }
 }
