@@ -18,7 +18,8 @@ public sealed partial class PromoCodeStore
 
     /// <summary>Атомарно заменяет снимок каталога, фиксирует новые коды и ставит уведомления в очередь.</summary>
     /// <returns><see langword="false"/>, если уже записана более новая попытка и снимок устарел.</returns>
-    public bool ApplySnapshot(string pairId, DateOnly cycle, int attempt, PromoCodeSnapshot snapshot)
+    public bool ApplySnapshot(string pairId, DateOnly cycle, int attempt, PromoCodeSnapshot snapshot,
+        bool isFallback = false, DateTimeOffset? retryAfter = null)
     {
         ValidateAttempt(attempt);
         using var connection = database.Open();
@@ -31,9 +32,15 @@ public sealed partial class PromoCodeStore
         }
 
         var now = timeProvider.GetUtcNow();
-        _ = ReadCatalogMetadata(transaction, pairId);
+        var metadata = ReadCatalogMetadata(transaction, pairId);
         var previous = ReadCurrentCodes(transaction, pairId)
             .ToDictionary(entry => entry.Code.Key, StringComparer.OrdinalIgnoreCase);
+        if (isFallback)
+        {
+            // Резервный список может быть неполным. Отсутствие кода в нём не означает отзыв.
+            var additions = snapshot.Codes.Where(code => code.IsActiveAt(now) && !previous.ContainsKey(code.Key));
+            snapshot = new PromoCodeSnapshot([.. additions, .. previous.Values.Select(entry => entry.Code)], metadata.Note);
+        }
         // Новым считается активный сейчас код, которого не было среди активных в предыдущем снимке.
         var appeared = snapshot.Codes.Where(code => code.IsActiveAt(now) &&
             (!previous.TryGetValue(code.Key, out var old) || !old.Code.IsActiveAt(now))).ToArray();
@@ -57,7 +64,7 @@ public sealed partial class PromoCodeStore
             "UPDATE pairs SET last_success_utc = $now, alternative_codes_note = $note WHERE id = $pair;",
             ("$now", now.UtcTicks), ("$note", snapshot.AlternativeCodesNote), ("$pair", pairId));
         update.ExecuteNonQuery();
-        WriteCheck(transaction, pairId, cycle, attempt, now, "succeeded");
+        WriteCheck(transaction, pairId, cycle, attempt, now, "succeeded", retryAfter: retryAfter);
         PruneBatches(transaction, pairId);
         transaction.Commit();
         logger?.LogInformation(

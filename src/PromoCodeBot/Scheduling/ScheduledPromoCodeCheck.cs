@@ -9,7 +9,8 @@ internal sealed class ScheduledPromoCodeCheck(
     PromoCodeStore store,
     DailyCheckSchedule schedule,
     TimeProvider timeProvider,
-    ILogger<ScheduledPromoCodeCheck> logger)
+    ILogger<ScheduledPromoCodeCheck> logger,
+    FallbackSource? fallback = null)
 {
     // Пять пауз занимают 21 час, оставляя время для шестой попытки до следующего цикла.
     private static ReadOnlySpan<int> AcceptedRetryHours => [1, 2, 4, 6, 8];
@@ -56,13 +57,47 @@ internal sealed class ScheduledPromoCodeCheck(
         }
 
         stoppingToken.ThrowIfCancellationRequested();
+        var usedFallback = false;
+        if (snapshot is null && fallback is not null &&
+            schedule.CoalesceAtCompletion(pair.Id, check, timeProvider.GetUtcNow()).Attempt >= 3 &&
+            FallbackSource.For(pair) is { } backup)
+        {
+            logger.LogWarning("Check for {PairId}, attempt {Attempt} failed: {Reason} Trying fallback {SourceUrl}.",
+                pair.Id, check.Attempt, failure, backup.SourceUrl);
+            try
+            {
+                var result = await fallback.ReadSnapshotAsync(backup, stoppingToken);
+                var receivedAt = timeProvider.GetUtcNow();
+                if (!result.Codes.Any(code => code.IsActiveAt(receivedAt)))
+                {
+                    throw new InvalidDataException("Fallback returned only expired codes.");
+                }
+                snapshot = result;
+                usedFallback = true;
+            }
+            catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+            {
+                failure += $" {backup.SourceName} request timed out.";
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidDataException)
+            {
+                failure += $" {backup.SourceName}: {exception.Message}";
+                var backupRetry = (exception as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow());
+                if (backupRetry is not null && (retryAfter is null || backupRetry > retryAfter))
+                {
+                    retryAfter = backupRetry;
+                }
+            }
+            stoppingToken.ThrowIfCancellationRequested();
+        }
+
         var finishedAt = timeProvider.GetUtcNow();
         check = schedule.CoalesceAtCompletion(pair.Id, check, finishedAt);
         if (snapshot is not null)
         {
             logger.LogInformation("Received and parsed promo codes for {PairId}, cycle {CycleDate}, attempt {Attempt}: {CodeCount} codes.",
                 pair.Id, check.Date, check.Attempt, snapshot.Codes.Count);
-            store.ApplySnapshot(pair.Id, check.Date, check.Attempt, snapshot);
+            store.ApplySnapshot(pair.Id, check.Date, check.Attempt, snapshot, usedFallback, retryAfter);
         }
         else
         {

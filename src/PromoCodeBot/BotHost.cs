@@ -59,6 +59,7 @@ internal static class BotHost
         });
         builder.Services.AddSingleton<Game8PageParser>();
         builder.Services.AddSingleton<IPromoCodeSource, Game8Source>();
+        builder.Services.AddSingleton<FallbackSource>();
         builder.Services.AddSingleton<ScheduledPromoCodeCheck>();
         builder.Services.AddHostedService<Worker>();
 
