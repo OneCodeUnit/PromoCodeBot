@@ -306,7 +306,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         database.Initialize(Moscow, Game8, OtherGame);
 
-        Assert.Equal(9L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(10L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name = 'current_codes';"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM promo_codes;"));
         Assert.Equal("ALPHA", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
@@ -361,7 +361,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(planPart, reopened.GetDeliveryPart(savedPlan.Id));
         Assert.Equal(check, reopened.GetLatestCheck(Pair));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
-        Assert.Equal(9L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(10L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'codes_*';"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
     }
@@ -392,7 +392,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, PetitPlanet);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(9L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(10L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM pragma_table_info('promo_codes') WHERE name = 'source_date_added' AND [notnull] = 0;"));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
         Assert.Equal("02-29", Assert.Single(reopened.GetCatalog(PetitPlanet.Id).ActiveCodes).SourceDateAdded);
@@ -587,7 +587,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(9L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(10L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
@@ -753,6 +753,7 @@ public sealed class PromoCodeStoreTests : IDisposable
             ALTER TABLE delivery_plans DROP COLUMN payload_id;
             DROP TABLE delivery_payloads;
             DROP TABLE promo_codes;
+            ALTER TABLE checks DROP COLUMN retry_after_utc;
             PRAGMA user_version = 7;
             """);
     }

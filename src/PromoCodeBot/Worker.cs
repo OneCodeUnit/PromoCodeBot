@@ -7,6 +7,7 @@ internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoCod
     : BackgroundService
 {
     private readonly PromoCodePair[] pairs = configuredPairs.ToArray();
+    private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     /// <summary>Проверяет все пары по их расписанию и ждёт ближайшего срока среди них.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -17,7 +18,8 @@ internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoCod
             var delay = runAt - timeProvider.GetUtcNow();
             if (delay > TimeSpan.Zero)
             {
-                await Task.Delay(delay, timeProvider, stoppingToken);
+                // Retry-After может превышать максимальный интервал системного таймера.
+                await Task.Delay(delay > MaxTimerDelay ? MaxTimerDelay : delay, timeProvider, stoppingToken);
             }
         }
     }

@@ -52,10 +52,7 @@ public sealed class Game8PageClient(HttpClient httpClient, TimeProvider? timePro
 
         if (response.StatusCode != HttpStatusCode.OK)
         {
-            throw new HttpRequestException(
-                $"Game8 returned HTTP {(int)response.StatusCode}.",
-                inner: null,
-                response.StatusCode);
+            throw DescribeFailure(response);
         }
 
         if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
@@ -80,5 +77,20 @@ public sealed class Game8PageClient(HttpClient httpClient, TimeProvider? timePro
         }
 
         return html;
+    }
+
+    private static SourceHttpException DescribeFailure(HttpResponseMessage response)
+    {
+        var headers = response.Headers;
+        var content = response.Content.Headers;
+        var waf = headers.TryGetValues("x-amzn-waf-action", out var values)
+            ? values.FirstOrDefault() switch { "challenge" => "challenge", "captcha" => "captcha", _ => "unknown" }
+            : "absent";
+        // Только выбранные поля. Тело, cookies и произвольные значения заголовков в журнал не попадают.
+        var server = headers.Server.FirstOrDefault()?.Product?.Name ?? "-";
+        var message = $"Game8 returned HTTP {(int)response.StatusCode}. x-amzn-waf-action={waf}, " +
+            $"Server={server[..Math.Min(server.Length, 64)]}, Content-Type={content.ContentType?.MediaType ?? "-"}, " +
+            $"Content-Length={content.ContentLength?.ToString() ?? "-"}, Retry-After={headers.RetryAfter?.ToString() ?? "-"}.";
+        return new SourceHttpException(message, response.StatusCode, headers.RetryAfter);
     }
 }

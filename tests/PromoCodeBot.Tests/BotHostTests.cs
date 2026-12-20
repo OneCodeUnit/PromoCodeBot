@@ -1,3 +1,7 @@
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -5,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Console;
 using Microsoft.Extensions.Options;
+using PromoCodeBot.Game8;
 using PromoCodeBot.Storage;
 
 namespace PromoCodeBot.Tests;
@@ -12,6 +17,59 @@ namespace PromoCodeBot.Tests;
 public sealed class BotHostTests : IDisposable
 {
     private readonly string directory = Directory.CreateTempSubdirectory("promocodebot-host-").FullName;
+
+    [Fact]
+    public async Task Game8RequestsHtmlReusesCookiesAndDecodesCompressedResponses()
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var keyFile = Path.Combine(directory, "database-key");
+        File.WriteAllText(keyFile, "test-key");
+        var builder = BotHost.CreateBuilder([$"--Storage:DatabaseKeyFile={keyFile}"]);
+        using var host = builder.Build();
+        var factory = host.Services.GetRequiredService<IHttpClientFactory>();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var url = $"http://{listener.LocalEndpoint}/article";
+
+        foreach (var encoding in new[] { "gzip", "br", "deflate" })
+        {
+            using var client = factory.CreateClient(nameof(Game8PageClient));
+            var download = client.GetStringAsync(url, token);
+            using var connection = await listener.AcceptTcpClientAsync(token);
+            using var stream = connection.GetStream();
+            using var reader = new StreamReader(stream);
+            var lines = new List<string>();
+            while (await reader.ReadLineAsync(token) is { Length: > 0 } line)
+            {
+                lines.Add(line);
+            }
+            Assert.Contains("Accept: text/html", lines);
+            Assert.Contains("User-Agent: PromoCodeBot/1.0", lines);
+            Assert.Contains(lines, line => line.StartsWith("Accept-Encoding:") && line.Contains(encoding));
+            if (encoding != "gzip")
+            {
+                Assert.Contains("Cookie: session=test", lines);
+            }
+
+            using var body = new MemoryStream();
+            using (Stream compressor = encoding switch
+            {
+                "gzip" => new GZipStream(body, CompressionLevel.Fastest, true),
+                "br" => new BrotliStream(body, CompressionLevel.Fastest, true),
+                _ => new ZLibStream(body, CompressionLevel.Fastest, true)
+            })
+            {
+                compressor.Write("<html>codes</html>"u8);
+            }
+            var headers = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n" +
+                $"Content-Encoding: {encoding}\r\nContent-Length: {body.Length}\r\nSet-Cookie: session=test; Path=/\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(headers), token);
+            await stream.WriteAsync(body.ToArray(), token);
+            Assert.Equal("<html>codes</html>", await download);
+        }
+    }
 
     [Theory]
     [InlineData(false, "Set Storage__DatabaseKeyFile")]

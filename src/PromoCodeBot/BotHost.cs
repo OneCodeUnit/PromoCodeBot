@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using Microsoft.Extensions.Logging.Console;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Game8;
@@ -43,11 +44,19 @@ internal static class BotHost
         builder.Services.AddSingleton(new SqliteDatabase(config["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath, databaseKey));
         builder.Services.AddSingleton<PromoCodeStore>();
         builder.Services.AddSingleton<HourlyNotificationQueue>();
+        var game8Cookies = new CookieContainer();
         builder.Services.AddHttpClient<Game8PageClient>(client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("PromoCodeBot/1.0");
-        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            client.DefaultRequestHeaders.Accept.ParseAdd("text/html");
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = true,
+            CookieContainer = game8Cookies,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli | DecompressionMethods.Deflate
+        });
         builder.Services.AddSingleton<Game8PageParser>();
         builder.Services.AddSingleton<IPromoCodeSource, Game8Source>();
         builder.Services.AddSingleton<ScheduledPromoCodeCheck>();

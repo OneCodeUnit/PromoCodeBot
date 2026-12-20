@@ -39,7 +39,7 @@ public sealed class Game8PageClientTests
         Assert.False(clock.Timers.Reader.TryRead(out _));
 
         handler.FirstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
-        await Assert.ThrowsAsync<HttpRequestException>(() => first);
+        await Assert.ThrowsAsync<SourceHttpException>(() => first);
         var pause = await clock.Timers.Reader.ReadAsync(stop.Token);
         Assert.Equal(TimeSpan.FromSeconds(1), pause.DueAfter);
         Assert.Equal([Pair.SourceUrl], handler.Requests);
@@ -80,7 +80,7 @@ public sealed class Game8PageClientTests
     {
         using var httpClient = CreateClient(HttpStatusCode.Accepted, "");
 
-        var exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
+        var exception = await Assert.ThrowsAsync<SourceHttpException>(() =>
             new Game8PageClient(httpClient).GetHtmlAsync(Pair, TestContext.Current.CancellationToken));
 
         Assert.Equal(HttpStatusCode.Accepted, exception.StatusCode);
@@ -135,7 +135,7 @@ public sealed class Game8PageClientTests
     public async Task RedirectIsRejectedWithoutReplacingTheArticle()
     {
         using var http = CreateClient(HttpStatusCode.Redirect, "redirect");
-        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+        var error = await Assert.ThrowsAsync<SourceHttpException>(() =>
             new Game8PageClient(http).GetHtmlAsync(Pair, TestContext.Current.CancellationToken));
         Assert.Equal(HttpStatusCode.Redirect, error.StatusCode);
     }

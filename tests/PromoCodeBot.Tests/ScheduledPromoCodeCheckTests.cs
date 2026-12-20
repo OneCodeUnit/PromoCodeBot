@@ -193,6 +193,61 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task ChallengeDelaysOnlyThisArticleAcrossRestartAndExcludesSecrets()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var handler = new StubHandler(() =>
+        {
+            var response = Reply(HttpStatusCode.Accepted, "secret-body");
+            response.Headers.Add("Set-Cookie", "session=secret-cookie");
+            response.Headers.Add("x-amzn-waf-action", "challenge");
+            response.Headers.Add("Server", "CloudFront");
+            response.Headers.Add("Retry-After", "7200");
+            return response;
+        });
+        using var client = new HttpClient(handler);
+        var due = clock.Now.AddHours(2);
+        Assert.Equal(due, await CreateCheck(client, store).RunIfDueAsync(Pair, token));
+        var reopened = OpenStore(Pair, PetitPlanet);
+        var failure = Assert.IsType<CheckCycle>(reopened.GetLatestCheck(Pair.Id));
+        Assert.Equal(due, failure.NextAttemptAt);
+        Assert.Contains("x-amzn-waf-action=challenge", failure.Diagnostic);
+        Assert.Contains("Server=CloudFront", failure.Diagnostic);
+        Assert.Contains("Content-Type=text/html", failure.Diagnostic);
+        Assert.Contains("Content-Length=11", failure.Diagnostic);
+        Assert.Contains("Retry-After=7200", failure.Diagnostic);
+        Assert.DoesNotContain("secret", failure.Diagnostic);
+        clock.Now = due.AddMinutes(-1);
+        var check = CreateCheck(client, reopened);
+        Assert.Equal(due, await check.RunIfDueAsync(Pair, token));
+        Assert.Equal(1, handler.Calls);
+        await check.RunIfDueAsync(PetitPlanet, token);
+        Assert.Equal(2, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData("Tue, 08 Dec 2026 10:00:00 GMT", 8, 10)]
+    [InlineData("120", 7, 6)]
+    [InlineData("invalid", 7, 6)]
+    public async Task RetryAfterCanExtendTheHourlyDelayPastTheDailySlot(string value, int day, int hour)
+    {
+        var handler = new StubHandler(() =>
+        {
+            var response = Reply(HttpStatusCode.TooManyRequests, "");
+            response.Headers.TryAddWithoutValidation("Retry-After", value);
+            return response;
+        });
+        using var client = new HttpClient(handler);
+        var token = TestContext.Current.CancellationToken;
+        var check = CreateCheck(client, store);
+        var due = Utc(day, hour);
+        Assert.Equal(due, await check.RunIfDueAsync(Pair, token));
+        clock.Now = due.AddSeconds(-1);
+        Assert.Equal(due, await check.RunIfDueAsync(Pair, token));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
     public async Task FirstCheckRunsImmediatelyAndSixFailuresUseOnlyFiveHourlyRetries()
     {
         var handler = new StubHandler(() => Reply(HttpStatusCode.Accepted, ""));

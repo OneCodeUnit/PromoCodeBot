@@ -121,6 +121,7 @@ public sealed partial class SqliteDatabase
         SqlMigration("006_Retry"),
         Migration007Game8DateAdded,
         Migration008PromoCodes,
-        SqlMigration("009_SharedPayloads")
+        SqlMigration("009_SharedPayloads"),
+        SqlMigration("010_CheckRetryAfter")
     ];
 }

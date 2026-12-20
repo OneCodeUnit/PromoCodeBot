@@ -32,6 +32,7 @@ internal sealed class ScheduledPromoCodeCheck(
 
         PromoCodeSnapshot? snapshot = null;
         string? failure = null;
+        DateTimeOffset? retryAfter = null;
         logger.LogInformation("Requesting promo codes for {PairId} from {SourceUrl}, cycle {CycleDate}, attempt {Attempt}.",
             pair.Id, pair.SourceUrl, check.Date, check.Attempt);
         try
@@ -45,6 +46,7 @@ internal sealed class ScheduledPromoCodeCheck(
         catch (Exception exception) when (exception is HttpRequestException or InvalidDataException)
         {
             failure = exception.Message;
+            retryAfter = (exception as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow());
         }
 
         stoppingToken.ThrowIfCancellationRequested();
@@ -61,7 +63,11 @@ internal sealed class ScheduledPromoCodeCheck(
             var retryAt = check.Attempt < DailyCheckSchedule.MaxAttempts ? finishedAt.AddHours(1) : (DateTimeOffset?)null;
             logger.LogWarning("Promo code check for {PairId}, cycle {CycleDate}, attempt {Attempt} failed: {Reason}",
                 pair.Id, check.Date, check.Attempt, failure);
-            store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!);
+            if (retryAfter > retryAt)
+            {
+                retryAt = retryAfter;
+            }
+            store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!, retryAfter);
         }
 
         return schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;
