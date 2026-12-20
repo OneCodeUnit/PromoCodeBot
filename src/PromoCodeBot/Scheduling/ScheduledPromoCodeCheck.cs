@@ -1,3 +1,4 @@
+using System.Net;
 using PromoCodeBot.Catalog;
 using PromoCodeBot.Storage;
 
@@ -10,6 +11,9 @@ internal sealed class ScheduledPromoCodeCheck(
     TimeProvider timeProvider,
     ILogger<ScheduledPromoCodeCheck> logger)
 {
+    // Пять пауз занимают 21 час, оставляя время для шестой попытки до следующего цикла.
+    private static ReadOnlySpan<int> AcceptedRetryHours => [1, 2, 4, 6, 8];
+
     private readonly Dictionary<string, IPromoCodeSource> sources =
         configuredSources.ToDictionary(source => source.SourceId, StringComparer.Ordinal);
 
@@ -33,6 +37,7 @@ internal sealed class ScheduledPromoCodeCheck(
         PromoCodeSnapshot? snapshot = null;
         string? failure = null;
         DateTimeOffset? retryAfter = null;
+        var accepted = false;
         logger.LogInformation("Requesting promo codes for {PairId} from {SourceUrl}, cycle {CycleDate}, attempt {Attempt}.",
             pair.Id, pair.SourceUrl, check.Date, check.Attempt);
         try
@@ -46,6 +51,7 @@ internal sealed class ScheduledPromoCodeCheck(
         catch (Exception exception) when (exception is HttpRequestException or InvalidDataException)
         {
             failure = exception.Message;
+            accepted = exception is HttpRequestException { StatusCode: HttpStatusCode.Accepted };
             retryAfter = (exception as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow());
         }
 
@@ -60,13 +66,18 @@ internal sealed class ScheduledPromoCodeCheck(
         }
         else
         {
-            var retryAt = check.Attempt < DailyCheckSchedule.MaxAttempts ? finishedAt.AddHours(1) : (DateTimeOffset?)null;
+            DateTimeOffset? retryAt = null;
+            if (check.Attempt < DailyCheckSchedule.MaxAttempts)
+            {
+                var hours = accepted ? AcceptedRetryHours[check.Attempt - 1] : 1;
+                retryAt = finishedAt.AddHours(hours);
+                if (retryAfter > retryAt)
+                {
+                    retryAt = retryAfter;
+                }
+            }
             logger.LogWarning("Promo code check for {PairId}, cycle {CycleDate}, attempt {Attempt} failed: {Reason}",
                 pair.Id, check.Date, check.Attempt, failure);
-            if (retryAfter > retryAt)
-            {
-                retryAt = retryAfter;
-            }
             store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!, retryAfter);
         }
 

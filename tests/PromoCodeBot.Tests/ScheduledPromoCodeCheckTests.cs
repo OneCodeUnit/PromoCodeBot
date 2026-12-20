@@ -247,10 +247,12 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         Assert.Equal(1, handler.Calls);
     }
 
-    [Fact]
-    public async Task FirstCheckRunsImmediatelyAndSixFailuresUseOnlyFiveHourlyRetries()
+    [Theory]
+    [InlineData(HttpStatusCode.Accepted, new int[] { 1, 2, 4, 6, 8 })]
+    [InlineData(HttpStatusCode.ServiceUnavailable, new int[] { 1, 1, 1, 1, 1 })]
+    public async Task RetryIntervalsDependOnStatusAndResetEachCycle(HttpStatusCode status, int[] hours)
     {
-        var handler = new StubHandler(() => Reply(HttpStatusCode.Accepted, ""));
+        var handler = new StubHandler(() => Reply(status, ""));
         using var client = new HttpClient(handler);
         var check = CreateCheck(client, store);
         var token = TestContext.Current.CancellationToken;
@@ -266,8 +268,9 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
             if (attempt < 6)
             {
                 Assert.Equal(CheckResult.Retry, stored.Result);
-                Assert.Equal(now.AddHours(1), due);
+                Assert.Equal(now.AddHours(hours[attempt - 1]), due);
                 Assert.Equal(due, stored.NextAttemptAt);
+                check = CreateCheck(client, OpenStore());
                 clock.Now = due.AddTicks(-1);
                 Assert.Equal(due, await check.RunIfDueAsync(Pair, token));
                 Assert.Equal(attempt, handler.Calls);
@@ -282,7 +285,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
             clock.Now = due;
         }
 
-        await check.RunIfDueAsync(Pair, token);
+        Assert.Equal(clock.Now.AddHours(1), await check.RunIfDueAsync(Pair, token));
         Assert.Equal(7, handler.Calls);
         Assert.Equal(new DateOnly(2026, 12, 8), store.GetLatestCheck(Pair.Id)?.Date);
         Assert.Equal(1, store.GetLatestCheck(Pair.Id)?.Attempt);
