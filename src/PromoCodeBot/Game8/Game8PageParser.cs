@@ -131,25 +131,14 @@ public sealed partial class Game8PageParser
             throw new InvalidDataException("Game8 alternative note exceeds the limit.");
         }
 
-        long size = 0;
+        var budget = new CatalogBudget("Game8");
         // Код может встречаться в обеих секциях: объединяем записи по ключу, не теряя награды и метаданные.
         var codes = new Dictionary<string, PromoCode>(StringComparer.OrdinalIgnoreCase);
         foreach (var code in entries)
         {
-            if (code.Rewards.Count > 50 || code.Rewards.Any(reward => reward.Name.Length > 256) ||
-                code.Note?.Length > 8192 || code.Region?.Length > 256)
-            {
-                throw new InvalidDataException("Game8 reward or note exceeds the limit.");
-            }
-
-            size += code.Code.Length + (code.Region?.Length ?? 0) + (code.Note?.Length ?? 0) +
-                code.Rewards.Sum(reward => reward.Name.Length + 32);
-            if (size > 128 * 1024 || (codes.Count >= 500 && !codes.ContainsKey(code.Key)))
-            {
-                throw new InvalidDataException("Game8 catalog exceeds the delivery budget.");
-            }
-
-            codes[code.Key] = codes.TryGetValue(code.Key, out var previous) ? Merge(previous, code) : code;
+            var repeated = codes.TryGetValue(code.Key, out var previous);
+            budget.Add(code, repeated ? codes.Count : codes.Count + 1);
+            codes[code.Key] = previous is null ? code : Merge(previous, code);
         }
 
         return new PromoCodeSnapshot(codes.Values.ToArray(), alternativeNote);

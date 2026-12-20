@@ -115,6 +115,75 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task DailyPrimaryCooldownTriggersFallbackBeforeTheFirstRetry()
+    {
+        clock.Now = Utc(7, 9);
+        var handler = new RoutingHandler(uri =>
+        {
+            if (uri != Pair.SourceUrl)
+            {
+                return Reply(HttpStatusCode.OK, FallbackSourceTests.Prydwen(uri.AbsoluteUri, "BACKUP"));
+            }
+            var response = Reply(HttpStatusCode.ServiceUnavailable, "");
+            response.Headers.Add("Retry-After", "86400");
+            return response;
+        });
+        using var client = new HttpClient(handler);
+        var backup = FallbackSource.For(Pair)!.SourceUrl;
+        var token = TestContext.Current.CancellationToken;
+        for (var day = 7; day <= 8; day++)
+        {
+            var restarted = new ScheduledPromoCodeCheck([new Game8Source(new Game8PageClient(client), new Game8PageParser())],
+                OpenStore(), Schedule, clock, NullLogger<ScheduledPromoCodeCheck>.Instance,
+                new FallbackSource(new Game8PageClient(client)));
+            var next = await restarted.RunIfDueAsync(Pair, token);
+            Assert.Equal(Utc(day + 1, 9), next);
+            clock.Now = next.AddMinutes(-1);
+            Assert.Equal(next, await restarted.RunIfDueAsync(Pair, token));
+            Assert.Equal((day - 6) * 2, handler.Requests.Count);
+            clock.Now = next;
+        }
+        Assert.Equal([Pair.SourceUrl, backup, Pair.SourceUrl, backup], handler.Requests);
+        Assert.Equal("BACKUP", Assert.Single(store.GetCatalog(Pair.Id).ActiveCodes).Key);
+    }
+
+    [Fact]
+    public async Task FallbackCooldownSurvivesPrimaryRetriesAndRecovery()
+    {
+        clock.Now = Utc(7, 9);
+        Assert.True(store.RecordCheckFailure(Pair.Id, new DateOnly(2026, 12, 7), 2, clock.Now, "Timeout"));
+        var game8 = await ReadFixture(TestContext.Current.CancellationToken);
+        var recovered = false;
+        var handler = new RoutingHandler(uri =>
+        {
+            if (uri == Pair.SourceUrl)
+            {
+                return recovered ? Reply(HttpStatusCode.OK, game8) : Reply(HttpStatusCode.ServiceUnavailable, "");
+            }
+            var response = Reply(HttpStatusCode.TooManyRequests, "");
+            response.Headers.Add("Retry-After", "86400");
+            return response;
+        });
+        using var client = new HttpClient(handler);
+        async Task<DateTimeOffset> RunAfterRestart() => await new ScheduledPromoCodeCheck(
+            [new Game8Source(new Game8PageClient(client), new Game8PageParser())], OpenStore(), Schedule, clock,
+            NullLogger<ScheduledPromoCodeCheck>.Instance, new FallbackSource(new Game8PageClient(client)))
+            .RunIfDueAsync(Pair, TestContext.Current.CancellationToken);
+
+        Assert.Equal(Utc(7, 10), await RunAfterRestart());
+        Assert.Equal(Utc(8, 9), OpenStore().GetLatestCheck(Pair.Id)?.FallbackRetryAfter);
+        Assert.Null(OpenStore().GetLatestCheck(Pair.Id)?.RetryAfter);
+        clock.Now = Utc(7, 10);
+        Assert.Equal(Utc(7, 11), await RunAfterRestart());
+        recovered = true;
+        clock.Now = Utc(7, 11);
+        Assert.Equal(Utc(8, 6), await RunAfterRestart());
+        Assert.Equal(CheckResult.Succeeded, OpenStore().GetLatestCheck(Pair.Id)?.Result);
+        Assert.Equal(Utc(8, 9), OpenStore().GetLatestCheck(Pair.Id)?.FallbackRetryAfter);
+        Assert.Equal([Pair.SourceUrl, FallbackSource.For(Pair)!.SourceUrl, Pair.SourceUrl, Pair.SourceUrl], handler.Requests);
+    }
+
+    [Fact]
     public async Task HostedWorkerChecksAtTheNearestDeadlineAndStopsWhileWaiting()
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

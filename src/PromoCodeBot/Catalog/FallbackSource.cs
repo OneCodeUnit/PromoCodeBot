@@ -56,6 +56,7 @@ internal sealed class FallbackSource(Game8PageClient client)
             : "#active-code-list .code-card, #program-code-list .code-card");
         var codes = new List<PromoCode>();
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var budget = new CatalogBudget(fallback.SourceName);
         foreach (var card in cards)
         {
             if (!petit)
@@ -82,7 +83,8 @@ internal sealed class FallbackSource(Game8PageClient client)
             DateTimeOffset? expiresAt = null;
             if (expiry != "")
             {
-                if (!DateTimeOffset.TryParseExact(expiry, "yyyy-MM-dd'T'HH:mm:ssK", CultureInfo.InvariantCulture,
+                if (expiry is null || (!expiry.EndsWith('Z') && expiry.Length != 25) ||
+                    !DateTimeOffset.TryParseExact(expiry, "yyyy-MM-dd'T'HH:mm:ssK", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out var date))
                 {
                     throw new InvalidDataException("Invalid fallback expiry.");
@@ -98,8 +100,10 @@ internal sealed class FallbackSource(Game8PageClient client)
             }
             var section = card.GetAttribute("data-code-group") == "program"
                 ? PromoCodeSection.Livestream : PromoCodeSection.Active;
-            codes.Add(new(code, code.ToUpperInvariant(), null, rewards, section,
-                $"Источник: {fallback.SourceName}", expiresAt, false));
+            var entry = new PromoCode(code, code.ToUpperInvariant(), null, rewards, section,
+                $"Источник: {fallback.SourceName}", expiresAt, false);
+            budget.Add(entry, codes.Count + 1);
+            codes.Add(entry);
         }
 
         return codes.Count == 0

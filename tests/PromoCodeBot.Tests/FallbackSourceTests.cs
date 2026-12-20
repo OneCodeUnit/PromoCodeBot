@@ -49,6 +49,15 @@ public sealed class FallbackSourceTests
     }
 
     [Fact]
+    public void RejectsOversizedFallbackCatalog()
+    {
+        var pair = FallbackSource.For(PromoCodePair.ZenlessZoneZeroGame8)!;
+        var codes = Enumerable.Range(1, 501).Select(index => $"CODE{index}").ToArray();
+        var error = Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(Prydwen(pair.SourceUrl.AbsoluteUri, codes), pair));
+        Assert.Contains("delivery budget", error.Message);
+    }
+
+    [Fact]
     public void PetitHubUsesExplicitOffsetAndSkipsTheArchive()
     {
         var pair = FallbackSource.For(PromoCodePair.PetitPlanetGame8)!;
@@ -68,5 +77,6 @@ public sealed class FallbackSourceTests
         Assert.Equal(10, Assert.Single(code.Rewards).Quantity);
         Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(html.Replace("х10", "х?"), pair));
         Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(html.Replace("2027", "bad"), pair));
+        Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(html.Replace("+03:00", ""), pair));
     }
 }

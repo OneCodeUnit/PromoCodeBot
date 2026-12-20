@@ -38,8 +38,19 @@ public sealed partial class PromoCodeStore
         if (isFallback)
         {
             // Резервный список может быть неполным. Отсутствие кода в нём не означает отзыв.
-            var additions = snapshot.Codes.Where(code => code.IsActiveAt(now) && !previous.ContainsKey(code.Key));
-            snapshot = new PromoCodeSnapshot([.. additions, .. previous.Values.Select(entry => entry.Code)], metadata.Note);
+            var changes = snapshot.Codes.Where(code => code.IsActiveAt(now) &&
+                (!previous.TryGetValue(code.Key, out var old) ||
+                 (!old.Code.IsActiveAt(now) && code.ExpiresAt is { } expiry &&
+                  (old.Code.ExpiresAt is null || expiry > old.Code.ExpiresAt)))).ToArray();
+            var changedKeys = changes.Select(code => code.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            PromoCode[] merged = [.. changes, .. previous.Values.Select(entry => entry.Code)
+                .Where(code => !changedKeys.Contains(code.Key))];
+            var budget = new CatalogBudget("Merged fallback");
+            foreach (var code in merged)
+            {
+                budget.Add(code, merged.Length);
+            }
+            snapshot = new PromoCodeSnapshot(merged, metadata.Note);
         }
         // Новым считается активный сейчас код, которого не было среди активных в предыдущем снимке.
         var appeared = snapshot.Codes.Where(code => code.IsActiveAt(now) &&

@@ -306,7 +306,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         database.Initialize(Moscow, Game8, OtherGame);
 
-        Assert.Equal(10L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(11L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name = 'current_codes';"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM promo_codes;"));
         Assert.Equal("ALPHA", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
@@ -361,7 +361,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(planPart, reopened.GetDeliveryPart(savedPlan.Id));
         Assert.Equal(check, reopened.GetLatestCheck(Pair));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
-        Assert.Equal(10L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(11L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'codes_*';"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
     }
@@ -392,7 +392,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, PetitPlanet);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(10L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(11L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM pragma_table_info('promo_codes') WHERE name = 'source_date_added' AND [notnull] = 0;"));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
         Assert.Equal("02-29", Assert.Single(reopened.GetCatalog(PetitPlanet.Id).ActiveCodes).SourceDateAdded);
@@ -570,6 +570,52 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(3, store.GetDueImmediateDeliveries(10).Count);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FallbackOnlyReactivatesAKnownCodeWithAnExplicitNewDeadline(bool hasDeadline)
+    {
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        var old = Code("RETURNING") with { ExpiresAt = clock.Now.AddHours(1) };
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(old)));
+        var oldBatch = store.GetLatestBatch(Pair)!.Id;
+        var nextDay = AdvanceDay();
+        var renewed = old with { ExpiresAt = hasDeadline ? clock.Now.AddDays(4) : null };
+        Assert.True(store.ApplySnapshot(Pair, nextDay, 3, Snapshot(renewed), isFallback: true));
+        if (hasDeadline)
+        {
+            Assert.Equal(renewed.ExpiresAt, Assert.Single(store.GetCatalog(Pair).ActiveCodes).ExpiresAt);
+            Assert.NotEqual(oldBatch, store.GetLatestBatch(Pair)!.Id);
+            Assert.Equal(2, store.GetDueImmediateDeliveries(10).Count);
+            Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 3, Snapshot(renewed), isFallback: true));
+            Assert.Equal(2, store.GetDueImmediateDeliveries(10).Count);
+        }
+        else
+        {
+            Assert.Empty(store.GetCatalog(Pair).ActiveCodes);
+            Assert.Equal(oldBatch, store.GetLatestBatch(Pair)!.Id);
+            Assert.Single(store.GetDueImmediateDeliveries(10));
+        }
+    }
+
+    [Fact]
+    public void FallbackMergeRejectsAccumulatedCatalogWithoutChangingTheQueue()
+    {
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        var first = Enumerable.Range(1, 250).Select(index => Code($"CODE{index}")).ToArray();
+        var second = Enumerable.Range(251, 250).Select(index => Code($"CODE{index}")).ToArray();
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(first), isFallback: true));
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(second), isFallback: true));
+        var before = store.GetLatestCheck(Pair);
+        var batch = store.GetLatestBatch(Pair)!.Id;
+        Assert.Throws<InvalidDataException>(() =>
+            store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("EXTRA")), isFallback: true));
+        Assert.Equal(500, store.GetCatalog(Pair).ActiveCodes.Count);
+        Assert.Equal(before, store.GetLatestCheck(Pair));
+        Assert.Equal(batch, store.GetLatestBatch(Pair)!.Id);
+        Assert.Equal(2, store.GetDueImmediateDeliveries(10).Count);
+    }
+
     [Fact]
     public void FailurePreservesSnapshotAndTheNextAttemptAcrossDatabaseInitialization()
     {
@@ -580,20 +626,24 @@ public sealed class PromoCodeStoreTests : IDisposable
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
         var nextDay = AdvanceDay();
         var retryAt = clock.Now.AddHours(1);
-        Assert.True(store.RecordCheckFailure(Pair, nextDay, 1, retryAt, "Game8 returned HTTP 202."));
+        Assert.True(store.RecordCheckFailure(Pair, nextDay, 1, retryAt, "Game8 returned HTTP 202.", retryAfter: retryAt));
         Assert.False(store.RecordCheckFailure(Pair, nextDay, 1, retryAt.AddHours(1), "Stale failure"));
+        ReadScalar("""
+            ALTER TABLE checks DROP COLUMN fallback_retry_after_utc;
+            PRAGMA user_version = 10;
+            """);
 
         var reopenedDatabase = new SqliteDatabase(path, DatabaseKey);
         reopenedDatabase.Initialize(Moscow, Game8, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(10L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(11L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
         Assert.Equal(batch.Id, reopened.GetLatestBatch(Pair)?.Id);
         Assert.Equal(job.Id, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Id);
-        Assert.Equal(new CheckCycle(nextDay, 1, clock.Now, retryAt, CheckResult.Retry, "Game8 returned HTTP 202."),
+        Assert.Equal(new CheckCycle(nextDay, 1, clock.Now, retryAt, CheckResult.Retry, "Game8 returned HTTP 202.", retryAt),
             reopened.GetLatestCheck(Pair));
 
         clock.Now = retryAt;
@@ -754,6 +804,7 @@ public sealed class PromoCodeStoreTests : IDisposable
             DROP TABLE delivery_payloads;
             DROP TABLE promo_codes;
             ALTER TABLE checks DROP COLUMN retry_after_utc;
+            ALTER TABLE checks DROP COLUMN fallback_retry_after_utc;
             PRAGMA user_version = 7;
             """);
     }

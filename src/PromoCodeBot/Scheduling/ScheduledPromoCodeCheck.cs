@@ -29,7 +29,8 @@ internal sealed class ScheduledPromoCodeCheck(
         }
 
         var now = timeProvider.GetUtcNow();
-        var check = schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), now);
+        var latest = store.GetLatestCheck(pair.Id);
+        var check = schedule.Next(pair.Id, latest, now);
         if (check.DueAt > now)
         {
             return check.DueAt;
@@ -57,9 +58,13 @@ internal sealed class ScheduledPromoCodeCheck(
         }
 
         stoppingToken.ThrowIfCancellationRequested();
-        var usedFallback = false;
-        if (snapshot is null && fallback is not null &&
-            schedule.CoalesceAtCompletion(pair.Id, check, timeProvider.GetUtcNow()).Attempt >= 3 &&
+        var primaryFinishedAt = timeProvider.GetUtcNow();
+        var current = schedule.CoalesceAtCompletion(pair.Id, check, primaryFinishedAt);
+        var waitsPastCycle = retryAfter is { } primaryDue && primaryDue > primaryFinishedAt &&
+            schedule.CoalesceAtCompletion(pair.Id, current, primaryDue).Date > current.Date;
+        DateTimeOffset? fallbackRetryAfter = null;
+        if (snapshot is null && fallback is not null && (check.Attempt >= 3 || waitsPastCycle) &&
+            (latest?.FallbackRetryAfter is not { } backupDue || backupDue <= primaryFinishedAt) &&
             FallbackSource.For(pair) is { } backup)
         {
             logger.LogWarning("Check for {PairId}, attempt {Attempt} failed: {Reason} Trying fallback {SourceUrl}.",
@@ -72,8 +77,12 @@ internal sealed class ScheduledPromoCodeCheck(
                 {
                     throw new InvalidDataException("Fallback returned only expired codes.");
                 }
-                snapshot = result;
-                usedFallback = true;
+                stoppingToken.ThrowIfCancellationRequested();
+                var completed = schedule.CoalesceAtCompletion(pair.Id, check, receivedAt);
+                store.ApplySnapshot(pair.Id, completed.Date, completed.Attempt, result, isFallback: true, retryAfter: retryAfter);
+                logger.LogInformation("Received and parsed fallback promo codes for {PairId} from {SourceUrl}: {CodeCount} codes.",
+                    pair.Id, backup.SourceUrl, result.Codes.Count);
+                return schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;
             }
             catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
             {
@@ -82,11 +91,7 @@ internal sealed class ScheduledPromoCodeCheck(
             catch (Exception exception) when (exception is HttpRequestException or InvalidDataException)
             {
                 failure += $" {backup.SourceName}: {exception.Message}";
-                var backupRetry = (exception as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow());
-                if (backupRetry is not null && (retryAfter is null || backupRetry > retryAfter))
-                {
-                    retryAfter = backupRetry;
-                }
+                fallbackRetryAfter = (exception as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow());
             }
             stoppingToken.ThrowIfCancellationRequested();
         }
@@ -97,7 +102,7 @@ internal sealed class ScheduledPromoCodeCheck(
         {
             logger.LogInformation("Received and parsed promo codes for {PairId}, cycle {CycleDate}, attempt {Attempt}: {CodeCount} codes.",
                 pair.Id, check.Date, check.Attempt, snapshot.Codes.Count);
-            store.ApplySnapshot(pair.Id, check.Date, check.Attempt, snapshot, usedFallback, retryAfter);
+            store.ApplySnapshot(pair.Id, check.Date, check.Attempt, snapshot, retryAfter: retryAfter);
         }
         else
         {
@@ -113,7 +118,7 @@ internal sealed class ScheduledPromoCodeCheck(
             }
             logger.LogWarning("Promo code check for {PairId}, cycle {CycleDate}, attempt {Attempt} failed: {Reason}",
                 pair.Id, check.Date, check.Attempt, failure);
-            store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!, retryAfter);
+            store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!, retryAfter, fallbackRetryAfter);
         }
 
         return schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;

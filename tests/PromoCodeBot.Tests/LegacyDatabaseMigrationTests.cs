@@ -51,7 +51,7 @@ public sealed class LegacyDatabaseMigrationTests : IDisposable
         var clock = new TimerClock(new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero));
         var reopenedDatabase = new SqliteDatabase(DatabasePath, FixtureKey);
         var store = new PromoCodeStore(reopenedDatabase, clock, Moscow);
-        Assert.Equal(10L, ReadScalar(reopenedDatabase, "PRAGMA user_version;"));
+        Assert.Equal(11L, ReadScalar(reopenedDatabase, "PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar(reopenedDatabase, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'codes_game8';"));
         Assert.Null(ReadScalar(reopenedDatabase, "PRAGMA foreign_key_check;"));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
