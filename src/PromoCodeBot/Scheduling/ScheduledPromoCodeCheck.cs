@@ -40,6 +40,7 @@ internal sealed class ScheduledPromoCodeCheck(
         string? failure = null;
         DateTimeOffset? retryAfter = null;
         var accepted = false;
+        var wafChallenge = false;
         logger.LogInformation("Requesting promo codes for {PairId} from {SourceUrl}, cycle {CycleDate}, attempt {Attempt}.",
             pair.Id, pair.SourceUrl, check.Date, check.Attempt);
         try
@@ -54,6 +55,7 @@ internal sealed class ScheduledPromoCodeCheck(
         {
             failure = exception.Message;
             accepted = exception is HttpRequestException { StatusCode: HttpStatusCode.Accepted };
+            wafChallenge = exception is SourceHttpException { IsWafChallenge: true };
             retryAfter = (exception as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow());
         }
 
@@ -63,7 +65,7 @@ internal sealed class ScheduledPromoCodeCheck(
         var waitsPastCycle = retryAfter is { } primaryDue && primaryDue > primaryFinishedAt &&
             schedule.CoalesceAtCompletion(pair.Id, current, primaryDue).Date > current.Date;
         DateTimeOffset? fallbackRetryAfter = null;
-        if (snapshot is null && fallback is not null && (check.Attempt >= 3 || waitsPastCycle) &&
+        if (snapshot is null && fallback is not null && (wafChallenge || check.Attempt >= 3 || waitsPastCycle) &&
             (latest?.FallbackRetryAfter is not { } backupDue || backupDue <= primaryFinishedAt) &&
             FallbackSource.For(pair) is { } backup)
         {

@@ -114,6 +114,46 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         Assert.Equal(2, handler.Requests.Count);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Accepted, "challenge", true)]
+    [InlineData(HttpStatusCode.Accepted, "captcha", false)]
+    [InlineData(HttpStatusCode.Accepted, null, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "challenge", false)]
+    [InlineData(HttpStatusCode.BadGateway, null, false)]
+    public async Task OnlyConfirmedWafChallengeSkipsBothRetries(HttpStatusCode status, string? action, bool immediate)
+    {
+        clock.Now = Utc(7, 9);
+        var backup = FallbackSource.For(Pair)!.SourceUrl;
+        var handler = new RoutingHandler(uri =>
+        {
+            if (uri == backup)
+            {
+                return Reply(HttpStatusCode.OK, FallbackSourceTests.Prydwen(uri.AbsoluteUri, "BACKUP"));
+            }
+            var response = Reply(status, "");
+            if (action is not null)
+            {
+                response.Headers.Add("x-amzn-waf-action", action);
+            }
+            return response;
+        });
+        using var client = new HttpClient(handler);
+        var check = new ScheduledPromoCodeCheck([new Game8Source(new Game8PageClient(client), new Game8PageParser())],
+            store, Schedule, clock, NullLogger<ScheduledPromoCodeCheck>.Instance, new FallbackSource(new Game8PageClient(client)));
+        var next = await check.RunIfDueAsync(Pair, TestContext.Current.CancellationToken);
+        if (immediate)
+        {
+            Assert.Equal([Pair.SourceUrl, backup], handler.Requests);
+            Assert.Equal("BACKUP", Assert.Single(store.GetCatalog(Pair.Id).ActiveCodes).Key);
+            Assert.Equal(Utc(8, 6), next);
+        }
+        else
+        {
+            Assert.Equal([Pair.SourceUrl], handler.Requests);
+            Assert.Equal(Utc(7, 10), next);
+        }
+    }
+
     [Fact]
     public async Task DailyPrimaryCooldownTriggersFallbackBeforeTheFirstRetry()
     {

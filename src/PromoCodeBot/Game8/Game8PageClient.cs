@@ -91,6 +91,6 @@ public sealed class Game8PageClient(HttpClient httpClient, TimeProvider? timePro
         var message = $"{sourceName} returned HTTP {(int)response.StatusCode}. x-amzn-waf-action={waf}, " +
             $"Server={server[..Math.Min(server.Length, 64)]}, Content-Type={content.ContentType?.MediaType ?? "-"}, " +
             $"Content-Length={content.ContentLength?.ToString() ?? "-"}, Retry-After={headers.RetryAfter?.ToString() ?? "-"}.";
-        return new SourceHttpException(message, response.StatusCode, headers.RetryAfter);
+        return new SourceHttpException(message, response.StatusCode, headers.RetryAfter, hasChallengeHeader: waf == "challenge");
     }
 }
