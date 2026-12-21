@@ -47,8 +47,7 @@ public sealed partial class PromoCodeStore
 
         var now = timeProvider.GetUtcNow();
         var (lastSuccess, _) = ReadCatalogMetadata(transaction, pairId);
-        var codes = ReadCurrentCodes(transaction, pairId)
-            .Where(entry => entry.Code.IsActiveAt(now))
+        var codes = ReadCurrentCodes(transaction, pairId, now)
             .Select(entry => new DeliveryCode(entry.Code.Key, entry.AppearanceId ??
                 throw new InvalidDataException($"No appearance batch for active code {entry.Code.Key}."))).ToArray();
         if (created && codes.Length > 0 && !IsDeliveryBlocked(transaction, chatId))

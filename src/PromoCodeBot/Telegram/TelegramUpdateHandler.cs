@@ -263,7 +263,7 @@ internal sealed class TelegramUpdateHandler(
 
             var heading = $"{name} — все коды\nПоследняя успешная проверка {LocalDate(checkedAt)}";
             return ShowCatalogPageAsync(target, pair, action, backButton, page, TelegramCards.Render(heading, pair, format,
-                catalog.ActiveCodes, catalog.ExpiredLivestreamCodes, catalog.AlternativeCodesNote));
+                catalog.ActiveCodes, catalog.AlternativeCodesNote));
         }
 
         var (lastSuccessfulAt, batch) = store.GetNewCodes(pair.Id);

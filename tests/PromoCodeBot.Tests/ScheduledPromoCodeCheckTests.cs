@@ -610,7 +610,8 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
     {
         clock.Now = Utc(17, 15);
         var token = TestContext.Current.CancellationToken;
-        var html = await ReadFixture(token, "petit-planet-expiry.html");
+        // Реальный код из декабрьского снимка уже входит в начальный архив.
+        var html = (await ReadFixture(token, "petit-planet-expiry.html")).Replace("8BPTGJZNWM8Z", "TIMEDCODE");
         var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
         using var client = new HttpClient(handler);
         var storage = OpenStore(Pair, PetitPlanet);

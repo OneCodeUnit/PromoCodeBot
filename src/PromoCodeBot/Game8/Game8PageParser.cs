@@ -51,7 +51,69 @@ public sealed partial class Game8PageParser
             pair.Id == PromoCodePair.ZenlessZoneZeroGame8.Id ? ZzzCodeHeader : RedeemCodesHeader);
         var alternativeNote = genshinOrStarRail ? null : activeNotes.FirstOrDefault(note =>
             ReadText(note).Contains("alternative codes", StringComparison.OrdinalIgnoreCase));
-        return BuildSnapshot(activeCodes.Concat(livestreamCodes), alternativeNote is null ? null : ReadText(alternativeNote));
+        var snapshot = BuildSnapshot(activeCodes.Concat(livestreamCodes), alternativeNote is null ? null : ReadText(alternativeNote));
+        var archived = ReadArchivedKeys(blocks, pair);
+        archived.ExceptWith(snapshot.Codes.Select(code => code.Key));
+        return snapshot with { ArchivedKeys = archived };
+    }
+
+    private static HashSet<string> ReadArchivedKeys(IElement[] blocks, PromoCodePair pair)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var inArchive = false;
+        foreach (var block in blocks)
+        {
+            if (block.LocalName is "h1" or "h2")
+            {
+                inArchive = IsHeading(block, "h2", @"\bExpired\b.*\bCodes\b");
+            }
+            if (!inArchive)
+            {
+                continue;
+            }
+
+            if (block.LocalName == "ul" && pair.Game == GameId.HonkaiStarRail)
+            {
+                foreach (var link in block.QuerySelectorAll("li > a:first-child[href]"))
+                {
+                    var code = ReadText(link);
+                    if (IsCode(code) && ReadWebUrl(pair.SourceUrl, link.GetAttribute("href")) == pair.GetRedemptionUrl(code))
+                    {
+                        keys.Add(code.ToUpperInvariant());
+                    }
+                }
+            }
+
+            if (block.LocalName != "table")
+            {
+                continue;
+            }
+            var rows = block.QuerySelectorAll("tr");
+            var headers = rows.FirstOrDefault()?.Children.Select(ReadText).ToArray() ?? [];
+            var column = Array.FindIndex(headers, text => Regex.IsMatch(text,
+                $@"{ZzzCodeHeader}|{RedeemCodesHeader}|{GlobalCodesHeader}|\ACodes\z", HeadingOptions));
+            if (column < 0 || !headers.Any(text => Regex.IsMatch(text, @"\ARewards?\z", HeadingOptions)))
+            {
+                continue;
+            }
+            foreach (var row in rows.Skip(1))
+            {
+                // У нескольких кодов ZZZ бывает общая ячейка наград с rowspan.
+                if (row.Children.Length <= column || row.Children[column] is not { LocalName: "td" } cell ||
+                    cell.HasAttribute("colspan"))
+                {
+                    continue;
+                }
+                var code = cell.QuerySelector("input.a-clipboard__textInput")?.GetAttribute("value")?.Trim() ?? ReadText(cell);
+                // В архиве Genshin после кода может идти регион, в Star Rail встречается текстовый остаток тега.
+                code = Regex.Replace(code, @"(?:\s*\((?:Asia|America|Europe) Only\)|/td>)\z", "", HeadingOptions);
+                if (IsCode(code))
+                {
+                    keys.Add(code.ToUpperInvariant());
+                }
+            }
+        }
+        return keys;
     }
 
     private static IElement[] FindActiveSection(

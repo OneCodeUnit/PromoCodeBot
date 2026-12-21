@@ -16,27 +16,18 @@ internal static partial class TelegramCards
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
     /// <summary>Формирует HTML-карточки каталога и разбивает их по ограничению Telegram на длину сообщения.</summary>
     public static IReadOnlyList<string> Render(string heading, PromoCodePair pair, SubscriptionFormat format,
-        IReadOnlyList<PromoCode> active, IReadOnlyList<PromoCode>? expired = null, string? note = null)
+        IReadOnlyList<PromoCode> active, string? note = null)
     {
-        var ended = expired ?? [];
         var blocks = new List<IReadOnlyList<Part[]>> { new Part[][] { [new(heading, "b")] } };
         if (active.Count == 0)
         {
             blocks.Add(new Part[][] { [new("Действующих кодов нет.")] });
         }
 
-        blocks.AddRange(active.Select(code => CodeBlock(pair, format, code, expired: false)));
+        blocks.AddRange(active.Select(code => CodeBlock(pair, format, code)));
         if (!string.IsNullOrWhiteSpace(note))
         {
             blocks.Add(new Part[][] { [new(note)] });
-        }
-
-        if (ended.Count > 0)
-        {
-            var first = CodeBlock(pair, format, ended[0], expired: true);
-            first.Insert(0, [new("Истекли", "b")]);
-            blocks.Add(first);
-            blocks.AddRange(ended.Skip(1).Select(code => CodeBlock(pair, format, code, expired: true)));
         }
 
         var cards = new List<string>();
@@ -113,9 +104,9 @@ internal static partial class TelegramCards
         var linkBytes = 0;
         foreach (var item in items)
         {
-            var text = CodeBlock(pair, SubscriptionFormat.Text, item.Code, expired: false)
+            var text = CodeBlock(pair, SubscriptionFormat.Text, item.Code)
                 .SelectMany(line => RenderLine(line, limit)).ToArray();
-            var link = CodeBlock(pair, SubscriptionFormat.Link, item.Code, expired: false)
+            var link = CodeBlock(pair, SubscriptionFormat.Link, item.Code)
                 .SelectMany(line => RenderLine(line, limit)).ToArray();
             var wholeText = JoinLines(text);
             var wholeLink = JoinLines(link);
@@ -164,9 +155,9 @@ internal static partial class TelegramCards
         }
     }
 
-    private static List<Part[]> CodeBlock(PromoCodePair pair, SubscriptionFormat format, PromoCode code, bool expired)
+    private static List<Part[]> CodeBlock(PromoCodePair pair, SubscriptionFormat format, PromoCode code)
     {
-        var codePart = !expired && format == SubscriptionFormat.Link && RedemptionLink(pair, code.Code) is { } link
+        var codePart = format == SubscriptionFormat.Link && RedemptionLink(pair, code.Code) is { } link
             ? new Part(code.Code, Link: link)
             : new Part(code.Code, "code");
         var result = new List<Part[]> { code.Region is { Length: > 0 } region ? [codePart, new($" {region}")] : [codePart] };

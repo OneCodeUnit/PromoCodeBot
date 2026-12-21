@@ -346,8 +346,8 @@ public sealed partial class PromoCodeStore
 
     private static Dictionary<DeliveryCode, PromoCode> ReadActiveDeliverableCodes(
         SqliteTransaction transaction, string pairId, DateTimeOffset now) =>
-        ReadCurrentCodes(transaction, pairId)
-            .Where(entry => entry.AppearanceId is not null && entry.Code.IsActiveAt(now))
+        ReadCurrentCodes(transaction, pairId, now)
+            .Where(entry => entry.AppearanceId is not null)
             .ToDictionary(entry => new DeliveryCode(entry.Code.Key, entry.AppearanceId!.Value), entry => entry.Code);
 
     private static void FinishDeliveryPlan(SqliteTransaction transaction, DeliveryPart part, string state)

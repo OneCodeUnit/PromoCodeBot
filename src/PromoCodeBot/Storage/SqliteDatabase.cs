@@ -73,6 +73,7 @@ public sealed partial class SqliteDatabase
             }
         }
 
+        SqlMigration("Game8Archive")(transaction, timeZone);
         transaction.Commit();
     }
 

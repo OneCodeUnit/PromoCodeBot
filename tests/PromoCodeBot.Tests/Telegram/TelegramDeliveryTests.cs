@@ -189,6 +189,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
         var reopened = ReopenStore();
         Assert.True(reopened.ChangeFormat(Owner, Pair.Id, subscription.Id, SubscriptionFormat.Link));
         Assert.True(reopened.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([a, b], null)));
+        Assert.True(reopened.ApplySnapshot(Pair.Id, FirstDay.AddDays(2), 3, new PromoCodeSnapshot([c], null), isFallback: true));
         using var resumedDelivery = CreateDeliveryWorker(reopened);
         api.OverrideSend = null;
         clock.Now = clock.Now.AddSeconds(5);

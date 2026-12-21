@@ -25,4 +25,7 @@ public sealed record PromoCode(
         !DeclaredExpired && (ExpiresAt is null || now < ExpiresAt);
 }
 
-public sealed record PromoCodeSnapshot(IReadOnlyList<PromoCode> Codes, string? AlternativeCodesNote);
+public sealed record PromoCodeSnapshot(IReadOnlyList<PromoCode> Codes, string? AlternativeCodesNote)
+{
+    public IReadOnlyCollection<string> ArchivedKeys { get; init; } = [];
+}

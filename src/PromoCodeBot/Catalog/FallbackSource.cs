@@ -56,6 +56,11 @@ internal sealed class FallbackSource(Game8PageClient client)
             : "#active-code-list .code-card, #program-code-list .code-card");
         var codes = new List<PromoCode>();
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var archived = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var card in document.QuerySelectorAll(petit ? ".expired-group .promo-card" : "#expired-code-list .code-card"))
+        {
+            ReadArchivedCard(card);
+        }
         var budget = new CatalogBudget(fallback.SourceName);
         foreach (var card in cards)
         {
@@ -64,6 +69,7 @@ internal sealed class FallbackSource(Game8PageClient client)
                 if (card.ClassList.Contains("is-expired") || card.GetAttribute("data-state") == "expired" ||
                     card.GetAttribute("data-manually-expired") == "true")
                 {
+                    ReadArchivedCard(card);
                     continue;
                 }
                 if (card.GetAttribute("data-state") != "active" || card.GetAttribute("data-manually-expired") != "false")
@@ -72,9 +78,8 @@ internal sealed class FallbackSource(Game8PageClient client)
                 }
             }
 
-            var code = card.QuerySelector(petit ? ".promo-code" : ".code-card-heading code")?.TextContent.Trim();
-            if (code is not { Length: > 0 and <= 128 } || !code.All(char.IsAsciiLetterOrDigit) ||
-                (!petit && code != card.GetAttribute("data-code")) || !keys.Add(code))
+            var code = ReadCode(card);
+            if (code is null || !keys.Add(code))
             {
                 throw new InvalidDataException("Invalid or duplicate fallback code.");
             }
@@ -106,9 +111,25 @@ internal sealed class FallbackSource(Game8PageClient client)
             codes.Add(entry);
         }
 
+        archived.ExceptWith(keys);
         return codes.Count == 0
             ? throw new InvalidDataException("Empty fallback code list.")
-            : new PromoCodeSnapshot(codes, null);
+            : new PromoCodeSnapshot(codes, null) { ArchivedKeys = archived };
+
+        void ReadArchivedCard(IElement card)
+        {
+            if (ReadCode(card) is { } value)
+            {
+                archived.Add(value.ToUpperInvariant());
+            }
+        }
+
+        string? ReadCode(IElement card)
+        {
+            var value = card.QuerySelector(petit ? ".promo-code" : ".code-card-heading code")?.TextContent.Trim();
+            return value is { Length: > 0 and <= 128 } && value.All(char.IsAsciiLetterOrDigit) &&
+                (petit || value == card.GetAttribute("data-code")) ? value : null;
+        }
     }
 
     private static PromoCodeReward ReadReward(string text, bool petit)

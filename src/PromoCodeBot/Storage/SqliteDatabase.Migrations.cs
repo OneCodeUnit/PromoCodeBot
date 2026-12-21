@@ -123,6 +123,7 @@ public sealed partial class SqliteDatabase
         Migration008PromoCodes,
         SqlMigration("009_SharedPayloads"),
         SqlMigration("010_CheckRetryAfter"),
-        SqlMigration("011_FallbackRetryAfter")
+        SqlMigration("011_FallbackRetryAfter"),
+        SqlMigration("012_CodeHistory")
     ];
 }

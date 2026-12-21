@@ -7,8 +7,7 @@ namespace PromoCodeBot.Storage;
 public sealed record CatalogView(
     DateTimeOffset? LastSuccessfulAt,
     string? AlternativeCodesNote,
-    IReadOnlyList<PromoCode> ActiveCodes,
-    IReadOnlyList<PromoCode> ExpiredLivestreamCodes);
+    IReadOnlyList<PromoCode> ActiveCodes);
 
 public sealed record BatchView(long Id, DateTimeOffset DetectedAt, IReadOnlyList<PromoCode> ActiveCodes);
 
@@ -16,7 +15,7 @@ public sealed partial class PromoCodeStore
 {
     private static readonly JsonSerializerOptions StoredJson = new() { IgnoreReadOnlyProperties = true };
 
-    /// <summary>Атомарно заменяет снимок каталога, фиксирует новые коды и ставит уведомления в очередь.</summary>
+    /// <summary>Атомарно обновляет каталог и историю кодов и ставит уведомления в очередь.</summary>
     /// <returns><see langword="false"/>, если уже записана более новая попытка и снимок устарел.</returns>
     public bool ApplySnapshot(string pairId, DateOnly cycle, int attempt, PromoCodeSnapshot snapshot,
         bool isFallback = false, DateTimeOffset? retryAfter = null)
@@ -33,38 +32,37 @@ public sealed partial class PromoCodeStore
 
         var now = timeProvider.GetUtcNow();
         var metadata = ReadCatalogMetadata(transaction, pairId);
-        var previous = ReadCurrentCodes(transaction, pairId)
+        var expired = ArchiveCodes(transaction, pairId, snapshot, now, isFallback);
+        var previous = ReadCurrentCodes(transaction, pairId, now)
             .ToDictionary(entry => entry.Code.Key, StringComparer.OrdinalIgnoreCase);
+        var codes = snapshot.Codes.Where(code => !expired.Contains(code.Key)).ToArray();
         if (isFallback)
         {
             // Резервный список может быть неполным. Отсутствие кода в нём не означает отзыв.
-            var changes = snapshot.Codes.Where(code => code.IsActiveAt(now) &&
-                (!previous.TryGetValue(code.Key, out var old) ||
-                 (!old.Code.IsActiveAt(now) && code.ExpiresAt is { } expiry &&
-                  (old.Code.ExpiresAt is null || expiry > old.Code.ExpiresAt)))).ToArray();
-            var changedKeys = changes.Select(code => code.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            PromoCode[] merged = [.. changes, .. previous.Values.Select(entry => entry.Code)
-                .Where(code => !changedKeys.Contains(code.Key))];
+            var fallback = codes.ToDictionary(code => code.Key, StringComparer.OrdinalIgnoreCase);
+            codes = [.. codes.Where(code => !previous.ContainsKey(code.Key)),
+                .. previous.Values.Select(entry => MergeFallback(entry.Code, fallback.GetValueOrDefault(entry.Code.Key), now))];
             var budget = new CatalogBudget("Merged fallback");
-            foreach (var code in merged)
+            var count = 0;
+            foreach (var code in codes.Where(code => code.IsActiveAt(now)))
             {
-                budget.Add(code, merged.Length);
+                budget.Add(code, ++count);
             }
-            snapshot = new PromoCodeSnapshot(merged, metadata.Note);
         }
-        // Новым считается активный сейчас код, которого не было среди активных в предыдущем снимке.
-        var appeared = snapshot.Codes.Where(code => code.IsActiveAt(now) &&
-            (!previous.TryGetValue(code.Key, out var old) || !old.Code.IsActiveAt(now))).ToArray();
-        var newKeys = appeared.Select(code => code.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var appeared = codes.Where(code => code.IsActiveAt(now) && !previous.ContainsKey(code.Key)).ToArray();
         var batchId = appeared.Length == 0 ? (long?)null : InsertBatch(transaction, pairId, now, appeared);
 
-        using var delete = transaction.Command("DELETE FROM promo_codes WHERE pair_id = $pair;", ("$pair", pairId));
-        var replacedRows = delete.ExecuteNonQuery();
-        for (var index = 0; index < snapshot.Codes.Count; index++)
+        for (var index = 0; index < codes.Length; index++)
         {
-            var code = snapshot.Codes[index];
-            var appearanceId = newKeys.Contains(code.Key) ? batchId : previous.GetValueOrDefault(code.Key)?.AppearanceId;
-            InsertCode(transaction, pairId, code, appearanceId, index);
+            var code = codes[index];
+            var old = previous.GetValueOrDefault(code.Key);
+            var active = code.IsActiveAt(now);
+            var appearanceId = active ? old?.AppearanceId ?? batchId : null;
+            UpsertCode(transaction, pairId, code with
+            {
+                DeclaredExpired = !active,
+                ExpiresAt = code.ExpiresAt ?? old?.Code.ExpiresAt
+            }, appearanceId, index);
         }
 
         var queued = batchId is { } id
@@ -73,15 +71,15 @@ public sealed partial class PromoCodeStore
 
         using var update = transaction.Command(
             "UPDATE pairs SET last_success_utc = $now, alternative_codes_note = $note WHERE id = $pair;",
-            ("$now", now.UtcTicks), ("$note", snapshot.AlternativeCodesNote), ("$pair", pairId));
+            ("$now", now.UtcTicks), ("$note", isFallback ? metadata.Note : snapshot.AlternativeCodesNote), ("$pair", pairId));
         update.ExecuteNonQuery();
         WriteCheck(transaction, pairId, cycle, attempt, now, "succeeded", retryAfter: retryAfter);
         PruneBatches(transaction, pairId);
         transaction.Commit();
         logger?.LogInformation(
             "SQLite saved the snapshot for {PairId} in promo_codes, cycle {CycleDate}, attempt {Attempt}. " +
-            "Replaced {PreviousCount} rows with {CodeCount}; {NewActiveCount} newly available codes, batch {BatchId}, {QueuedCount} notifications queued.",
-            pairId, cycle, attempt, replacedRows, snapshot.Codes.Count, appeared.Length, batchId, queued);
+            "{NewActiveCount} new codes, batch {BatchId}, {QueuedCount} notifications queued.",
+            pairId, cycle, attempt, appeared.Length, batchId, queued);
         if (batchId is not null)
         {
             SignalDeliveryChange();
@@ -95,12 +93,8 @@ public sealed partial class PromoCodeStore
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
         var (lastSuccessfulAt, note) = ReadCatalogMetadata(transaction, pairId);
-        var codes = ReadCurrentCodes(transaction, pairId);
-        var now = timeProvider.GetUtcNow();
-        return new CatalogView(lastSuccessfulAt, note,
-            codes.Where(entry => entry.Code.IsActiveAt(now)).Select(entry => entry.Code).ToArray(),
-            codes.Where(entry => entry.Code.Sections.HasFlag(PromoCodeSection.Livestream) && !entry.Code.IsActiveAt(now))
-                .Select(entry => entry.Code).ToArray());
+        var codes = ReadCurrentCodes(transaction, pairId, timeProvider.GetUtcNow());
+        return new CatalogView(lastSuccessfulAt, note, codes.Select(entry => entry.Code).ToArray());
     }
 
     public BatchView? GetLatestBatch(string pairId) => GetNewCodes(pairId).Batch;
@@ -121,9 +115,8 @@ public sealed partial class PromoCodeStore
         var id = reader.GetInt64(0);
         var detectedAt = reader.ReadUtc(1);
         reader.Close();
-        var now = timeProvider.GetUtcNow();
-        var codes = ReadCurrentCodes(transaction, pairId)
-            .Where(entry => entry.AppearanceId == id && entry.Code.IsActiveAt(now)).Select(entry => entry.Code).ToArray();
+        var codes = ReadCurrentCodes(transaction, pairId, timeProvider.GetUtcNow())
+            .Where(entry => entry.AppearanceId == id).Select(entry => entry.Code).ToArray();
         return (lastSuccessfulAt, new BatchView(id, detectedAt, codes));
     }
 
@@ -140,14 +133,68 @@ public sealed partial class PromoCodeStore
         return (reader.IsDBNull(0) ? null : reader.ReadUtc(0), reader.IsDBNull(1) ? null : reader.GetString(1));
     }
 
-    private static List<CurrentCode> ReadCurrentCodes(SqliteTransaction transaction, string pairId)
+    private static PromoCode MergeFallback(PromoCode current, PromoCode? fallback, DateTimeOffset now)
+    {
+        if (fallback is null)
+        {
+            return current;
+        }
+
+        return current with
+        {
+            DeclaredExpired = !fallback.IsActiveAt(now),
+            ExpiresAt = current.ExpiresAt ?? fallback.ExpiresAt
+        };
+    }
+
+    private static HashSet<string> ArchiveCodes(SqliteTransaction transaction, string pairId,
+        PromoCodeSnapshot snapshot, DateTimeOffset now, bool isFallback)
+    {
+        var keys = JsonSerializer.Serialize(snapshot.Codes.Select(code => code.Key));
+        // Отвязываем историю от подборок, чтобы не удерживать завершённые рассылки.
+        using var expire = transaction.Command(
+            """
+            UPDATE promo_codes SET declared_expired = 1, appearance_batch_id = NULL
+            WHERE pair_id = $pair AND declared_expired = 0
+                AND (expires_utc <= $now OR ($full AND code_key NOT IN (SELECT value FROM json_each($keys))));
+            """, ("$pair", pairId), ("$now", now.UtcTicks), ("$full", !isFallback), ("$keys", keys));
+        expire.ExecuteNonQuery();
+
+        if (snapshot.ArchivedKeys.Count > 0)
+        {
+            using var archive = transaction.Command(
+                """
+                INSERT INTO promo_codes (pair_id, code_key, code, rewards, sections, declared_expired, position)
+                SELECT $pair, value, value, '[]', 1, 1, 0 FROM json_each($archive) WHERE true
+                ON CONFLICT (pair_id, code_key) DO UPDATE SET declared_expired = 1, appearance_batch_id = NULL
+                WHERE declared_expired = 0;
+                """, ("$pair", pairId), ("$archive", JsonSerializer.Serialize(snapshot.ArchivedKeys)));
+            archive.ExecuteNonQuery();
+        }
+
+        using var select = transaction.Command(
+            """
+            SELECT code_key FROM promo_codes WHERE pair_id = $pair AND declared_expired = 1
+                AND code_key IN (SELECT value FROM json_each($keys));
+            """, ("$pair", pairId), ("$keys", keys));
+        using var reader = select.ExecuteReader();
+        var expired = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (reader.Read())
+        {
+            expired.Add(reader.GetString(0));
+        }
+        return expired;
+    }
+
+    private static List<CurrentCode> ReadCurrentCodes(SqliteTransaction transaction, string pairId, DateTimeOffset now)
     {
         using var command = transaction.Command(
             """
             SELECT code, code_key, region, rewards, sections, note, declared_expired, expires_utc,
                    expires_offset_minutes, appearance_batch_id, source_date_added
-            FROM promo_codes WHERE pair_id = $pair ORDER BY position;
-            """, ("$pair", pairId));
+            FROM promo_codes WHERE pair_id = $pair AND declared_expired = 0
+                AND (expires_utc IS NULL OR expires_utc > $now) ORDER BY position;
+            """, ("$pair", pairId), ("$now", now.UtcTicks));
         using var reader = command.ExecuteReader();
         var codes = new List<CurrentCode>();
         while (reader.Read())
@@ -167,13 +214,18 @@ public sealed partial class PromoCodeStore
         return codes;
     }
 
-    private static void InsertCode(SqliteTransaction transaction, string pairId, PromoCode code, long? appearanceId, int position)
+    private static void UpsertCode(SqliteTransaction transaction, string pairId, PromoCode code, long? appearanceId, int position)
     {
         using var command = transaction.Command(
             """
             INSERT INTO promo_codes (pair_id, code_key, code, region, rewards, sections, note, declared_expired,
                                      expires_utc, expires_offset_minutes, appearance_batch_id, position, source_date_added)
-            VALUES ($pair, $key, $code, $region, $rewards, $sections, $note, $expired, $expiry, $offset, $batch, $position, $dateAdded);
+            VALUES ($pair, $key, $code, $region, $rewards, $sections, $note, $expired, $expiry, $offset, $batch, $position, $dateAdded)
+            ON CONFLICT (pair_id, code_key) DO UPDATE SET
+                code = excluded.code, region = excluded.region, rewards = excluded.rewards, sections = excluded.sections,
+                note = excluded.note, declared_expired = excluded.declared_expired, expires_utc = excluded.expires_utc,
+                expires_offset_minutes = excluded.expires_offset_minutes, appearance_batch_id = excluded.appearance_batch_id,
+                position = excluded.position, source_date_added = excluded.source_date_added;
             """, ("$pair", pairId), ("$key", code.Key), ("$code", code.Code), ("$region", code.Region),
             ("$rewards", JsonSerializer.Serialize(code.Rewards, StoredJson)), ("$sections", (int)code.Sections),
             ("$note", code.Note), ("$expired", code.DeclaredExpired), ("$expiry", code.ExpiresAt?.UtcTicks),

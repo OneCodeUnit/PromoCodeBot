@@ -15,6 +15,12 @@ public sealed partial class Game8PageParser
             "special program codes", required: false);
         IElement[] streamBlocks = [];
         PromoCode[] streamCodes = [];
+        if (!genshin && livestreamHeading >= 0 && livestreamHeading + 1 < codeChapters.Length &&
+            codeChapters[livestreamHeading].LocalName == "h2" &&
+            IsHeading(codeChapters[livestreamHeading + 1], "h3", @"\AAll [0-9]+(?:\.[0-9]+)* Livestream Redeem Codes\z"))
+        {
+            livestreamHeading++;
+        }
         if (livestreamHeading >= 0)
         {
             var chapter = ReadChapter(blocks, livestreamHeading);

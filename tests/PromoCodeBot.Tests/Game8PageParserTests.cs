@@ -48,7 +48,7 @@ public sealed class Game8PageParserTests
     }
 
     [Fact]
-    public async Task StarRailReadsAllActiveRowsAndIgnoresTheExpiredArchive()
+    public async Task StarRailReadsAllActiveRowsAndSeparatesTheExpiredArchive()
     {
         var snapshot = parser.Parse(await ReadFixture("honkai-star-rail-codes.html"), PromoCodePair.HonkaiStarRailGame8);
 
@@ -56,6 +56,7 @@ public sealed class Game8PageParserTests
             snapshot.Codes.Select(code => code.Code));
         Assert.All(snapshot.Codes, code => Assert.Equal(PromoCodeSection.Active, code.Sections));
         Assert.Equal("AEONAHA", snapshot.Codes[1].Key);
+        Assert.Equal(["AHABLESSYOU", "NEVERGONNAGIVE", "NEVERGONNAMAKE"], snapshot.ArchivedKeys.Order());
         Assert.Equal(["Stellar Jade ×50", "Credit ×10,000"], snapshot.Codes[0].Rewards.Select(reward => reward.DisplayText));
         Assert.Equal(["Stellar Jade ×100", "Traveler's Guide ×4", "Bottled Soda ×5", "Credit ×50,000"],
             snapshot.Codes[^1].Rewards.Select(reward => reward.DisplayText));
@@ -64,15 +65,22 @@ public sealed class Game8PageParserTests
     [Theory]
     [InlineData("Livestream Redeem Codes", true)]
     [InlineData("Livestream Codes", true)]
+    [InlineData("Livestream Codes", true, true)]
     [InlineData("Special gifts", false)]
-    public async Task StarRailReadsTheLivestreamListWhenItAppearsBeforeTheArchive(string heading, bool recognized)
+    public async Task StarRailReadsTheLivestreamListWhenItAppearsBeforeTheArchive(string heading, bool recognized,
+        bool hasSubheading = false)
     {
         var html = await ReadFixture("honkai-star-rail-codes.html");
         var start = html.IndexOf("<h3>HSR 4.7 Livestream Redeem Codes</h3>", StringComparison.Ordinal);
         var end = html.IndexOf("<p class=\"a-paragraph\"><a ", start, StringComparison.Ordinal);
         var streamSection = html[start..end].Replace("expired on", "expire on", StringComparison.Ordinal);
+        if (hasSubheading)
+        {
+            streamSection = streamSection.Replace("<h3>HSR 4.7 Livestream Redeem Codes</h3>",
+                "<h2>HSR 4.7 Livestream Codes</h2><h3>All 4.7 Livestream Redeem Codes</h3>", StringComparison.Ordinal);
+        }
         var instructions = html.IndexOf("<h2>How to Redeem", StringComparison.Ordinal);
-        var activeStreamHtml = html.Insert(instructions, streamSection.Replace("Livestream Redeem Codes", heading));
+        var activeStreamHtml = html.Insert(instructions, hasSubheading ? streamSection : streamSection.Replace("Livestream Redeem Codes", heading));
         if (!recognized)
         {
             Assert.Throws<InvalidDataException>(() => parser.Parse(activeStreamHtml, PromoCodePair.HonkaiStarRailGame8));
@@ -83,6 +91,7 @@ public sealed class Game8PageParserTests
 
         var stream = snapshot.Codes.Where(code => code.Sections == PromoCodeSection.Livestream).ToArray();
         Assert.Equal(["NEVERGONNAGIVE", "NEVERGONNAMAKE", "AHABLESSYOU"], stream.Select(code => code.Code));
+        Assert.Empty(snapshot.ArchivedKeys);
         Assert.Equal(["Stellar Jades ×100", "Credits ×50,000"], stream[0].Rewards.Select(reward => reward.DisplayText));
         var deadline = new DateTimeOffset(2026, 10, 31, 10, 59, 0, TimeSpan.FromHours(-5));
         Assert.All(stream, code => Assert.Equal(deadline, code.ExpiresAt));
@@ -334,7 +343,7 @@ public sealed class Game8PageParserTests
     }
 
     [Fact]
-    public async Task IgnoresHeadingsAndTablesInInstructionsAndArchive()
+    public async Task IgnoresExamplesAndCollectsArchiveKeysSeparately()
     {
         var reference = await ReadFixture("zzz-codes.html");
         var archive = await ReadFixture("zzz-expired-archive.html");
@@ -348,7 +357,39 @@ public sealed class Game8PageParserTests
 
         Assert.Equal(8, snapshot.Codes.Count);
         Assert.DoesNotContain(snapshot.Codes, code => code.Key is "EXAMPLE" or "HOLLOWRUN33");
+        Assert.Equal("HOLLOWRUN33", Assert.Single(snapshot.ArchivedKeys));
         Assert.Throws<InvalidDataException>(() => parser.Parse(archive, Zzz));
+    }
+
+    [Fact]
+    public void ArchiveReadsSharedRewardsRegionLabelsAndEscapedClosingTags()
+    {
+        const string archive = """
+            <h2>Expired Codes</h2>
+            <table><tr><th>Codes</th><th>Rewards</th></tr>
+            <tr><td>ZZZ25MINA</td><td rowspan="2">Box</td></tr>
+            <tr><td>ZZZ25ROWBY</td></tr>
+            <tr><td><span>GENSHIN0928A</span><br><span>(Asia Only)</span></td><td>Box</td></tr>
+            <tr><td>POMPOMPOWER/td&gt;</td><td>Box</td></tr></table>
+            """;
+        var snapshot = parser.Parse(PetitPlanetPage(PetitPlanetRow("LIVE"), archive: archive), PetitPlanet);
+        Assert.Equal(["GENSHIN0928A", "POMPOMPOWER", "ZZZ25MINA", "ZZZ25ROWBY"], snapshot.ArchivedKeys.Order());
+    }
+
+    [Fact]
+    public void PetitPlanetArchiveIgnoresUnrecognizedRowsAndUnrelatedTables()
+    {
+        const string archive = """
+            <h2>Expired Petit Planet Codes</h2>
+            <table><tr><th>Redeem Codes</th><th>Rewards</th></tr>
+            <tr><td>8bptgjznwm8z</td><td>Box</td></tr>
+            <tr><td colspan="2">EXAMPLE</td></tr></table>
+            <h2>Other Guides</h2>
+            <table><tr><th>Code</th><th>Rewards</th></tr><tr><td>IGNORE</td><td>Box</td></tr></table>
+            """;
+        var snapshot = parser.Parse(PetitPlanetPage(PetitPlanetRow("LIVE"), archive: archive), PetitPlanet);
+        Assert.Equal("LIVE", Assert.Single(snapshot.Codes).Key);
+        Assert.Equal("8BPTGJZNWM8Z", Assert.Single(snapshot.ArchivedKeys));
     }
 
     [Fact]

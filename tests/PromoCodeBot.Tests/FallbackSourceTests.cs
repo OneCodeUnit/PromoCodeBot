@@ -37,7 +37,9 @@ public sealed class FallbackSourceTests
         var pair = FallbackSource.For(PromoCodePair.ZenlessZoneZeroGame8 with { Game = game })!;
         var url = $"https://www.prydwen.gg/{path}/codes";
         Assert.Equal(new Uri(url), pair.SourceUrl);
-        var code = Assert.Single(FallbackSource.Parse(Prydwen(url, "MixedCase"), pair).Codes);
+        var snapshot = FallbackSource.Parse(Prydwen(url, "MixedCase"), pair);
+        Assert.Equal("OLD", Assert.Single(snapshot.ArchivedKeys));
+        var code = Assert.Single(snapshot.Codes);
         Assert.Equal("MixedCase", code.Code);
         Assert.Equal("MIXEDCASE", code.Key);
         Assert.Equal(new DateTimeOffset(2026, 12, 24, 4, 0, 0, TimeSpan.Zero), code.ExpiresAt);
@@ -58,7 +60,7 @@ public sealed class FallbackSourceTests
     }
 
     [Fact]
-    public void PetitHubUsesExplicitOffsetAndSkipsTheArchive()
+    public void PetitHubUsesExplicitOffsetAndSeparatesTheArchive()
     {
         var pair = FallbackSource.For(PromoCodePair.PetitPlanetGame8)!;
         const string html = """
@@ -69,9 +71,14 @@ public sealed class FallbackSourceTests
                 <div class="promo-reward"><img alt=""><span>х10 чудесный морской рожок</span></div>
               </div>
             </section>
-            <section class="promo-group expired-group"><div class="promo-card"></div></section>
+            <section class="promo-group expired-group">
+              <div class="promo-card"></div>
+              <div class="promo-card"><div class="promo-code">8BPTGJZNWM8Z</div></div>
+            </section>
             """;
-        var code = Assert.Single(FallbackSource.Parse(html, pair).Codes);
+        var snapshot = FallbackSource.Parse(html, pair);
+        Assert.Equal("8BPTGJZNWM8Z", Assert.Single(snapshot.ArchivedKeys));
+        var code = Assert.Single(snapshot.Codes);
         Assert.Equal("PTPL1204", code.Code);
         Assert.Equal(new DateTimeOffset(2027, 1, 3, 2, 0, 0, TimeSpan.Zero), code.ExpiresAt);
         Assert.Equal(10, Assert.Single(code.Rewards).Quantity);

@@ -222,7 +222,7 @@ public sealed class TelegramMenuTests : TelegramTestContext
     }
 
     [Fact]
-    public async Task CatalogUsesTextWithoutSubscriptionAndSeparatesExpiredStreamCodes()
+    public async Task CatalogUsesTextWithoutSubscriptionAndHidesExpiredStreamCodes()
     {
         var code = Code("ALPHA") with
         {
@@ -240,8 +240,9 @@ public sealed class TelegramMenuTests : TelegramTestContext
         Assert.Contains("<code>ALPHA</code> (Asia &lt;Server&gt;)", html);
         Assert.DoesNotContain("https://game8.co/item", html);
         Assert.Contains("🎁 Energy & Power ×2", WebUtility.HtmlDecode(html));
-        Assert.Contains("<b>Истекли</b>\n<code>EXPIRED</code>", html);
-        Assert.Contains("Game8 says &lt;expired&gt;.", html);
+        Assert.DoesNotContain("Истекли", html);
+        Assert.DoesNotContain("EXPIRED", html);
+        Assert.DoesNotContain("Game8 says", html);
         Assert.DoesNotContain("redemption?code=", html);
         Assert.Contains("07.12.2026 12:00", html);
         Assert.Equal(0, api.Count("sendPhoto"));
