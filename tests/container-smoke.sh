@@ -14,10 +14,11 @@ run_bot() {
   test -n "$(find /tmp/promocodebot.heartbeat -mmin -2 -print)"
 }
 run_bot /tmp/first.log
-grep -q 'Requesting promo codes' /tmp/first.log
-grep -q 'attempt 1 failed' /tmp/first.log
+check_pattern='Checking [^,]+, cycle .+, attempt [0-9]+[.]'
+grep -Eq "$check_pattern" /tmp/first.log
+grep -Eq 'SQLite recorded retry for [^,]+, cycle .+, attempt 1[.]' /tmp/first.log
 run_bot /tmp/restart.log
-if grep -q 'Requesting promo codes' /tmp/restart.log; then
+if grep -Eq "$check_pattern" /tmp/restart.log; then
   echo "Restart did not preserve the scheduled retry" >&2
   exit 1
 fi
