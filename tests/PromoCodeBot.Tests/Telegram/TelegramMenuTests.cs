@@ -24,6 +24,17 @@ namespace PromoCodeBot.Tests;
 public sealed class TelegramMenuTests : TelegramTestContext
 {
     [Fact]
+    public async Task LegacyButtonsAllowReadingButCannotCreateASubscription()
+    {
+        Apply(Code("ALPHA"));
+        await Callback("pair:codes:zzz-game8");
+        Assert.Contains("code=ALPHA", Text(api.Last("editMessageText")));
+        await Callback("confirm:zzz-game8:text");
+        Assert.Empty(store.GetSubscriptions(Owner));
+        Assert.Contains("больше недоступна", Text(api.Last("editMessageText")));
+    }
+
+    [Fact]
     public async Task PrivateSignupWalksThroughTheMenuAndSendsOneWelcomeFromTheStoredQueue()
     {
         Apply(Code("ALPHA"), Code("BETA"), Expired());
@@ -92,7 +103,7 @@ public sealed class TelegramMenuTests : TelegramTestContext
     }
 
     [Fact]
-    public async Task ChangingFormatAndUnsubscribingRequireTheCurrentOwnerAndEnrollment()
+    public async Task StaleFormatButtonsDoNothingAndUnsubscribeRequiresOwnerAndEnrollment()
     {
         var subscription = store.Subscribe(Owner, Pair.Id).Subscription;
         Apply(Code("ALPHA"));

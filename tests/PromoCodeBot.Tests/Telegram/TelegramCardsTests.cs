@@ -24,6 +24,21 @@ namespace PromoCodeBot.Tests;
 public sealed class TelegramCardsTests : TelegramTestContext
 {
     [Fact]
+    public void ExpandingSavedPartMovesTheNextUnsentBoundary()
+    {
+        var old = new DeliveryDraft("Heading", [
+            [new(new("ALPHA", 1), "<code>ALPHA</code>\n" + new string('a', 4080))],
+            [new(new("BETA", 2), "<code>BETA</code>")]
+        ]);
+        var (draft, positions) = TelegramCards.UpgradeDraft(Pair, old);
+        Assert.Equal([0, 2], positions);
+        Assert.Equal(3, draft.Parts.Length);
+        var remaining = Assert.Single(draft.Parts[positions[1]]);
+        Assert.Contains("code=BETA", TelegramCards.PrepareSavedHtml(Pair, remaining.Text));
+        Assert.DoesNotContain("ALPHA", remaining.Text);
+    }
+
+    [Fact]
     public async Task ZzzWelcomeRendersARewardWithAnImageAsLocalizedPlainText()
     {
         var html = await System.IO.File.ReadAllTextAsync(
@@ -110,7 +125,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
     }
 
     [Fact]
-    public void RewardsArePlainTextInBothFormatsForAnyGameAndSource()
+    public void RewardsArePlainTextInCatalogAndDeliveryForAnyGame()
     {
         var otherSource = PetitPlanet with
         {

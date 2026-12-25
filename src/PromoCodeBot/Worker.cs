@@ -3,13 +3,13 @@ using PromoCodeBot.Scheduling;
 
 namespace PromoCodeBot;
 
-internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoGame> configuredPairs, TimeProvider timeProvider)
+internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoGame> configuredGames, TimeProvider timeProvider)
     : BackgroundService
 {
-    private readonly PromoGame[] games = configuredPairs.ToArray();
+    private readonly PromoGame[] games = configuredGames.ToArray();
     private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
-    /// <summary>Проверяет все пары по их расписанию и ждёт ближайшего срока среди них.</summary>
+    /// <summary>Проверяет все игры по их расписанию и ждёт ближайшего срока среди них.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)

@@ -123,7 +123,7 @@ public sealed partial class PromoCodeStore
         using var reader = command.ExecuteReader();
         if (!reader.Read())
         {
-            throw new ArgumentException($"Unknown pair '{gameId}'.", nameof(gameId));
+            throw new ArgumentException($"Unknown game '{gameId}'.", nameof(gameId));
         }
 
         return (reader.IsDBNull(0) ? null : reader.ReadUtc(0), reader.IsDBNull(1) ? null : reader.GetString(1));

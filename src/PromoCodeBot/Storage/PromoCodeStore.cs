@@ -19,7 +19,7 @@ public sealed record SiteDelay(string Site, DateTimeOffset? RetryAfter, DateTime
 public sealed partial class PromoCodeStore(
     SqliteDatabase database, TimeProvider timeProvider, TimeZoneInfo timeZone, ILogger<PromoCodeStore>? logger = null)
 {
-    /// <summary>Возвращает последний сохранённый результат проверки источника.</summary>
+    /// <summary>Возвращает последний сохранённый результат проверки игры.</summary>
     public CheckCycle? GetLatestCheck(string gameId)
     {
         using var connection = database.Open();

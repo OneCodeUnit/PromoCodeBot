@@ -68,6 +68,13 @@ public sealed partial class SqliteDatabase
 
         if (version < 13)
         {
+            using var unknown = transaction.Command("""
+                SELECT id FROM games WHERE id NOT IN (SELECT value FROM json_each($ids)) LIMIT 1;
+                """, ("$ids", System.Text.Json.JsonSerializer.Serialize(games.Select(game => game.Id))));
+            if (unknown.ExecuteScalar() is string id)
+            {
+                throw new InvalidDataException($"No game mapping for legacy catalog '{id}'.");
+            }
             UpgradePlans(transaction, games);
         }
         SqlMigration("Game8Archive")(transaction, timeZone);

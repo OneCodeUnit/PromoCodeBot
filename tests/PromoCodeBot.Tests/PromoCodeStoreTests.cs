@@ -50,6 +50,21 @@ public sealed class PromoCodeStoreTests : IDisposable
     }
 
     [Fact]
+    public void ArchivesRetainAllSourcesAndEarliestKnownExpiryWins()
+    {
+        var deadline = clock.Now.AddHours(1);
+        var first = Snapshot(Code("ALPHA") with { ExpiresAt = deadline }) with { ArchivedKeys = ["OLD"] };
+        var second = Snapshot(Code("alpha") with { ExpiresAt = deadline.AddDays(1) });
+        store.ApplySnapshot(Pair, FirstDay, 1, CatalogMerge.Combine([("game8", first), ("prydwen", second)], clock.Now));
+        Assert.Equal(deadline, Assert.Single(store.GetCatalog(Pair).ActiveCodes).ExpiresAt);
+        clock.Now = deadline;
+        store.ApplySnapshot(Pair, FirstDay.AddDays(1), 1,
+            CatalogMerge.Combine([("prydwen", Snapshot(Code("OLD"), Code("ALPHA")))], clock.Now));
+        Assert.Empty(store.GetCatalog(Pair).ActiveCodes);
+        Assert.Equal("""["game8","prydwen"]""", ReadScalar("SELECT sources FROM promo_codes WHERE code_key = 'OLD';"));
+    }
+
+    [Fact]
     public void AdditionalSiteDoesNotRequeueOrEraseMissingCodes()
     {
         store.Subscribe(Chat, Pair);
@@ -295,7 +310,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     }
 
     [Fact]
-    public void CodesInTheSharedTableAreIsolatedByGameAndSource()
+    public void CodesInTheSharedTableAreIsolatedByGame()
     {
         database.Initialize(Moscow, Game8, OtherGame, OtherSource);
         var game8Subscription = store.Subscribe(Chat, Pair).Subscription;
@@ -376,8 +391,9 @@ public sealed class PromoCodeStoreTests : IDisposable
         using var connection = database.CreateConnection();
         SqliteConnection.ClearPool(connection);
         var reopenedDatabase = new SqliteDatabase(path, DatabaseKey);
-        reopenedDatabase.Initialize(Moscow, Game8);
-        reopenedDatabase.Initialize(Moscow, Game8, OtherSource);
+        Assert.Throws<InvalidDataException>(() => reopenedDatabase.Initialize(Moscow, Game8));
+        Assert.Equal(7L, ReadScalar("PRAGMA user_version;"));
+        reopenedDatabase.Initialize(Moscow, Game8, OtherGame, OtherSource);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
         var catalog = reopened.GetCatalog(Pair);
@@ -411,7 +427,7 @@ public sealed class PromoCodeStoreTests : IDisposable
             PRAGMA user_version = 6;
             """);
 
-        database.Initialize(Moscow, Game8, PetitPlanet);
+        database.Initialize(Moscow, Game8, PetitPlanet, OtherGame);
         Assert.Null(Assert.Single(store.GetCatalog(Pair).ActiveCodes).SourceDateAdded);
         Assert.Equal(oldSubscription, Assert.Single(store.GetSubscriptions(Chat)));
         Assert.Equal(oldSubscription, Assert.Single(store.GetDueImmediateDeliveries(10)).Subscription);
@@ -421,7 +437,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         using var connection = database.CreateConnection();
         SqliteConnection.ClearPool(connection);
         var reopenedDatabase = new SqliteDatabase(path, DatabaseKey);
-        reopenedDatabase.Initialize(Moscow, Game8, PetitPlanet);
+        reopenedDatabase.Initialize(Moscow, Game8, PetitPlanet, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
         Assert.Equal(13L, ReadScalar("PRAGMA user_version;"));
@@ -435,7 +451,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void SharedGame8CodeKeysDatesAndQueuesStayIsolatedByGame()
     {
-        database.Initialize(Moscow, Game8, PetitPlanet);
+        database.Initialize(Moscow, Game8, PetitPlanet, OtherGame);
         var zzzSubscription = store.Subscribe(Chat, Pair).Subscription;
         var planetSubscription = store.Subscribe(Chat, PetitPlanet.Id).Subscription;
         var planetCode = Code("SAME", 10) with { SourceDateAdded = "12-08" };
@@ -617,7 +633,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     }
 
     [Fact]
-    public void FallbackCannotReintroduceCodesMissingFromTheLatestPrimarySnapshot()
+    public void ExplicitArchivePreventsReintroductionAcrossSites()
     {
         var old = new[] { "PREVIOUS1", "PREVIOUS2", "PREVIOUS3", "PREVIOUS4" };
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(old.Select(key => Code(key)).ToArray())));
@@ -703,7 +719,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void MigrationFromVersionElevenRecoversHistoryAndFiltersSavedDelivery()
     {
-        database.Initialize(Moscow, Game8, PetitPlanet);
+        database.Initialize(Moscow, Game8, PetitPlanet, OtherGame);
         ReadScalar("DELETE FROM promo_codes WHERE declared_expired = 1;");
         store.Subscribe(Chat, Pair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 3,
@@ -722,8 +738,8 @@ public sealed class PromoCodeStoreTests : IDisposable
             """);
 
         var upgraded = new SqliteDatabase(path, DatabaseKey);
-        upgraded.Initialize(Moscow, Game8, PetitPlanet);
-        upgraded.Initialize(Moscow, Game8, PetitPlanet);
+        upgraded.Initialize(Moscow, Game8, PetitPlanet, OtherGame);
+        upgraded.Initialize(Moscow, Game8, PetitPlanet, OtherGame);
         var reopened = new PromoCodeStore(upgraded, clock, Moscow);
         Assert.Equal(13L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));

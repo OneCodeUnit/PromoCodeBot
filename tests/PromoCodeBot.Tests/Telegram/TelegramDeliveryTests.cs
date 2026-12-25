@@ -167,7 +167,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     }
 
     [Fact]
-    public async Task RestartResumesAtTheFailedPartUsingCurrentFormatAndValidCodes()
+    public async Task RestartResumesAtTheFailedPartWithValidCodes()
     {
         var subscription = store.Subscribe(Owner, Pair.Id).Subscription;
         var a = Code("ALPHA") with { Note = new string('a', 2800) };

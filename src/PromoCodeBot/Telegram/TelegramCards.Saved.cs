@@ -93,13 +93,14 @@ internal static partial class TelegramCards
             var code = WebUtility.HtmlDecode(label);
             if (label == "Активировать")
             {
-                var prefix = html[..match.Index];
+                var prefix = html.AsSpan(0, match.Index);
+                var separator = "</code>" + Escape(" · ");
                 var start = prefix.LastIndexOf("<code>", StringComparison.Ordinal);
-                if (start < 0 || !prefix.EndsWith("</code> &#183; ", StringComparison.Ordinal))
+                if (start < 0 || !prefix.EndsWith(separator, StringComparison.Ordinal))
                 {
                     return label;
                 }
-                code = prefix[(start + 6)..^"</code> &#183; ".Length];
+                code = prefix[(start + 6)..^separator.Length].ToString();
             }
             if (code.Length == 0 || !code.All(char.IsAsciiLetterOrDigit) || RedemptionLink(pair, code) is not { } link)
             {

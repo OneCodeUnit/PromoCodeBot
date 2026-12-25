@@ -12,7 +12,7 @@ public sealed class DailyCheckSchedule(TimeOnly checkTime, TimeZoneInfo timeZone
     public const int MaxAttempts = 6;
     private const int MaxOffsetSeconds = 60 * 60;
 
-    /// <summary>Создаёт расписание с устойчивым суточным разбросом на основе секрета, источника и даты.</summary>
+    /// <summary>Создаёт расписание с устойчивым суточным разбросом на основе секрета, игры и даты.</summary>
     public static DailyCheckSchedule WithJitter(TimeOnly checkTime, TimeZoneInfo timeZone, byte[] seed) =>
         new(checkTime, timeZone, (gameId, date) =>
         {

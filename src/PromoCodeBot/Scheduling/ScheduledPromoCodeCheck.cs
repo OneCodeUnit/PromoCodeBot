@@ -38,6 +38,7 @@ internal sealed class ScheduledPromoCodeCheck(
             return due;
         }
 
+        logger.LogInformation("Checking {GameId}, cycle {CycleDate}, attempt {Attempt}.", game.Id, check.Date, check.Attempt);
         var results = await Task.WhenAll(pages.Where(page => Allowed(page, check) <= now)
             .Select(page => ReadAsync(game, page, token)));
         token.ThrowIfCancellationRequested();
@@ -95,7 +96,9 @@ internal sealed class ScheduledPromoCodeCheck(
         var site = page.SourceId;
         try
         {
-            return new(site, await sources[site].ReadSnapshotAsync(game, token));
+            var snapshot = await sources[site].ReadSnapshotAsync(game, token);
+            logger.LogInformation("Parsed {CodeCount} codes for {GameId} on {Site}.", snapshot.Codes.Count, game.Id, site);
+            return new(site, snapshot);
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidDataException ||
             ex is OperationCanceledException && !token.IsCancellationRequested)

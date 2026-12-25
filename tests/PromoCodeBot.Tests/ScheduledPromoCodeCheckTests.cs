@@ -54,6 +54,32 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task MixedFailuresRetryOnlyAvailableSites()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var first = 0;
+        var second = 0;
+        var accepted = new Site("game8", () =>
+        {
+            first++;
+            throw new HttpRequestException("202", null, HttpStatusCode.Accepted);
+        });
+        var unavailable = new Site("prydwen", () =>
+        {
+            second++;
+            throw new HttpRequestException("503", null, HttpStatusCode.ServiceUnavailable);
+        });
+        var check = new ScheduledPromoCodeCheck([accepted, unavailable], store, Schedule, clock,
+            NullLogger<ScheduledPromoCodeCheck>.Instance);
+        clock.Now = await check.RunIfDueAsync(Pair, token);
+        clock.Now = await check.RunIfDueAsync(Pair, token);
+        await check.RunIfDueAsync(Pair, token);
+        Assert.Equal(2, first);
+        Assert.Equal(3, second);
+        Assert.Equal(CheckResult.Retry, store.GetLatestCheck(Pair.Id)?.Result);
+    }
+
     private sealed class Site(string id, Func<Task<PromoCodeSnapshot>> read) : IPromoCodeSource
     {
         public string SourceId => id;

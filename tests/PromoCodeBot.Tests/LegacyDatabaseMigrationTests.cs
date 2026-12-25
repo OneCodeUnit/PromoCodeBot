@@ -28,6 +28,8 @@ public sealed class LegacyDatabaseMigrationTests : IDisposable
         Assert.Equal(17L, ReadScalar(db, "SELECT local_hour FROM notification_hours;"));
         db.Initialize(Moscow, Zzz, Planet);
         var store = new PromoCodeStore(db, new TimerClock(new DateTimeOffset(2031, 4, 10, 0, 0, 0, TimeSpan.Zero)), Moscow);
+        Assert.Equal(new DateTimeOffset(2031, 4, 11, 0, 0, 0, TimeSpan.Zero), store.ReadDelays(Zzz.Id)["game8"].RetryAfter);
+        Assert.Equal(0L, ReadScalar(db, "SELECT COUNT(*) FROM pragma_table_info('subscriptions') WHERE name = 'format';"));
         var resumed = store.GetDeliveryPart((long)ReadScalar(db, "SELECT id FROM delivery_plans WHERE next_part = 1;")!)!;
         Assert.Contains("<code>SECOND</code>", resumed.Html);
         Assert.Contains("code=SECOND", resumed.Html);

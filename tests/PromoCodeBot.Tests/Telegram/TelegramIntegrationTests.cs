@@ -24,7 +24,7 @@ namespace PromoCodeBot.Tests;
 public sealed class TelegramIntegrationTests : TelegramTestContext
 {
     [Fact]
-    public async Task GenshinAllCodesLinksActiveCodesEvenWithTextSubscription()
+    public async Task GenshinCatalogIncludesActivationLink()
     {
         var pair = PromoGame.GenshinImpact;
         new SqliteDatabase(path, DatabaseKey).Initialize(Moscow, pair);
@@ -133,7 +133,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
     }
 
     [Fact]
-    public async Task RegisteredServicesDeliverAcrossGame8PairsAndKeepThePetitPlanetBatchAfterRestart()
+    public async Task RegisteredServicesDeliverAcrossGamesAndKeepThePetitPlanetBatchAfterRestart()
     {
         const string newCode = "PTPLNEW2026";
         const string newRow = """
@@ -161,6 +161,8 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
             pages.Add(pair.Game8Url, await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, fixture), token));
         }
 
+        var prydwen = Pair.Pages.Single(page => page.SourceId == "prydwen").SourceUrl;
+        pages[prydwen] = CardSourceTests.Prydwen(prydwen.AbsoluteUri, "3BRINGER1202");
         var planetHtml = pages[PetitPlanet.Game8Url];
         var requested = new List<Uri>();
         var acceptancePath = Path.ChangeExtension(path, "acceptance.db");
@@ -184,6 +186,8 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
                 var planetCodes = catalog.GetCatalog(PetitPlanet.Id).ActiveCodes;
                 Assert.Equal(14, planetCodes.Count);
                 Assert.Equal(7, catalog.GetCatalog(Pair.Id).ActiveCodes.Count);
+                Assert.Equal(["game8", "prydwen"], Assert.Single(catalog.GetCatalog(Pair.Id).ActiveCodes,
+                    code => code.Key == "3BRINGER1202").Sources);
                 Assert.Equal(5, catalog.GetCatalog(genshin.Id).ActiveCodes.Count);
                 Assert.Equal(7, catalog.GetCatalog(starRail.Id).ActiveCodes.Count);
                 await UseButtonAsync(handler, Owner, $"confirm:{Pair.Id}");

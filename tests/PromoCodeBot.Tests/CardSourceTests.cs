@@ -2,7 +2,7 @@ using PromoCodeBot.Catalog;
 
 namespace PromoCodeBot.Tests;
 
-public sealed class FallbackSourceTests
+public sealed class CardSourceTests
 {
     internal static string Prydwen(string url, params string[] codes) =>
         $"""
@@ -51,7 +51,7 @@ public sealed class FallbackSourceTests
     }
 
     [Fact]
-    public void RejectsOversizedFallbackCatalog()
+    public void RejectsOversizedCardCatalog()
     {
         var pair = (PromoGame.ZenlessZoneZero).Pages[1];
         var codes = Enumerable.Range(1, 501).Select(index => $"CODE{index}").ToArray();

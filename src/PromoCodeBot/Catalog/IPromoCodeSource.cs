@@ -4,7 +4,7 @@ internal interface IPromoCodeSource
 {
     string SourceId { get; }
 
-    /// <summary>Загружает и проверяет полный снимок каталога для пары.</summary>
+    /// <summary>Загружает и проверяет полный снимок сайта для игры.</summary>
     /// <exception cref="HttpRequestException">Ошибка запроса к источнику.</exception>
     /// <exception cref="InvalidDataException">Ответ источника неполон или не соответствует ожидаемому формату.</exception>
     Task<PromoCodeSnapshot> ReadSnapshotAsync(PromoGame pair, CancellationToken cancellationToken);
