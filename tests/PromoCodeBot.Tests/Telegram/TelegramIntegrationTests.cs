@@ -30,89 +30,28 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
         new SqliteDatabase(path, DatabaseKey).Initialize(Moscow, pair);
         var handler = new TelegramUpdateHandler(bot, new TelegramMessages(bot), store, [Pair, pair], Moscow);
         Assert.True(store.ApplySnapshot(pair.Id, FirstDay, 1, new PromoCodeSnapshot([Code("GENSHINGIFT")], null)));
-        store.Subscribe(Owner, pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Owner, pair.Id);
 
         await Callback("codes", handler: handler);
-        await Callback(ButtonData(api.Last("editMessageText"), "Genshin Impact × Game8"), handler: handler);
+        await Callback(ButtonData(api.Last("editMessageText"), "Genshin Impact"), handler: handler);
 
         var html = Text(api.Last("editMessageText"));
-        Assert.Contains("<a href=\"https://genshin.hoyoverse.com/ru/gift?code=GENSHINGIFT\">GENSHINGIFT</a>", html);
-        Assert.Equal(SubscriptionFormat.Text, Assert.Single(store.GetSubscriptions(Owner)).Format);
+        Assert.Contains("<a href=\"https://genshin.hoyoverse.com/ru/gift?code=GENSHINGIFT\">Активировать</a>", html);
     }
 
     [Fact]
-    public async Task OneGameCanHaveTwoSourcesWithIndependentTelegramSubscriptions()
+    public async Task TwoSitesHaveOneGameOneSubscriptionAndOneWelcome()
     {
-        var other = Pair with
-        {
-            Id = "zzz-source2",
-            SourceId = "source2",
-            SourceName = "Second source",
-            SourceUrl = new Uri("https://source.example/zzz")
-        };
-        new SqliteDatabase(path, DatabaseKey).Initialize(Moscow, other);
-        var games = new[] { Pair, PetitPlanet, other };
-        var messages = new TelegramMessages(bot);
-        var handler = new TelegramUpdateHandler(bot, messages, store, games, Moscow);
-        Apply(Code("SAME"));
-        (string Name, string Label)[] rewards =
-        [
-            ("Polychrome", "🌈 Полихромы"),
-            ("Denny", "🪙 Денни"),
-            ("Official Investigator Log", "📘 Журнал специалиста"),
-            ("Senior Investigator Log", "📕 Журнал эксперта"),
-            ("W-Engine Energy Module", "🔋 Энергомодуль амплификатора"),
-            ("W-Engine Power Supply", "🔌 Источник питания амплификатора"),
-            ("Concentrated Cooling Fluid", "🧊 Концентрированный хладагент"),
-            ("Energy Transfer Fluid", "💧 Жидкий проводник"),
-            ("Bangboo System Widget", "🤖 Виджет системы банбу"),
-            ("Bangboo Algorithm Module", "💾 Алгоритмический модуль банбу"),
-            ("Ether Plating Agent", "✨ Эфирное покрытие"),
-            ("Crystallized Plating Agent", "💎 Кристаллическое покрытие")
-        ];
-        var sourceCode = Code("SAME") with
-        {
-            SourceDateAdded = "12-08",
-            Rewards = rewards.Select(reward => new PromoCodeReward(reward.Name, 10, null)).ToArray()
-        };
-        Assert.True(store.ApplySnapshot(other.Id, FirstDay, 1, new PromoCodeSnapshot([sourceCode], null)));
-
-        foreach (var (label, action) in new[] { ("Новые", "new"), ("Подписаться", "subscribe"), ("Все коды", "codes") })
-        {
-            await Callback("menu", handler: handler);
-            await Callback(ButtonData(api.Last("editMessageText"), label), handler: handler);
-            var selection = api.Last("editMessageText");
-            Assert.Equal<string?>(
-                [$"pair:{action}:{Pair.Id}", $"pair:{action}:{PetitPlanet.Id}", $"pair:{action}:{other.Id}", "menu"],
-                Buttons(selection).AsEnumerable());
-            await Callback(ButtonData(selection, "Zenless Zone Zero × Second source"), handler: handler);
-            Assert.Contains("Second source", Text(api.Last("editMessageText")));
-            await Callback($"game:{action}:{Pair.Id}", handler: handler);
-            Assert.Equal(Buttons(selection), Buttons(api.Last("editMessageText")));
-        }
-
-        foreach (var (source, format) in new[] { (Pair, "Текст"), (other, "Ссылка") })
-        {
-            await Callback("subscribe", handler: handler);
-            await Callback(ButtonData(api.Last("editMessageText"), $"{source.GameName} × {source.SourceName}"), handler: handler);
-            await Callback(ButtonData(api.Last("editMessageText"), format), handler: handler);
-            await Callback(ButtonData(api.Last("editMessageText"), "Подтвердить"), handler: handler);
-        }
-
-        using var delivery = new TelegramDeliveryWorker(store, new HourlyNotificationQueue(store, clock, Moscow),
-            messages, games, clock, NullLogger<TelegramDeliveryWorker>.Instance);
+        Apply(Code("SAME") with { Sources = ["game8", "prydwen"] });
+        await Callback($"confirm:{Pair.Id}");
+        await Callback($"confirm:{Pair.Id}");
+        Assert.Single(store.GetSubscriptions(Owner));
+        using var delivery = CreateDeliveryWorker();
         await DrainDeliveriesAsync(delivery, TestContext.Current.CancellationToken);
-
-        var welcomes = api.Calls.Where(call => call.Method == "sendMessage").Select(Text).ToArray();
-        Assert.Equal(2, welcomes.Length);
-        var game8 = Assert.Single(welcomes, card => card.Contains("Game8", StringComparison.Ordinal));
-        var second = Assert.Single(welcomes, card => card.Contains("Second source", StringComparison.Ordinal));
-        Assert.Contains("<code>SAME</code>", game8);
-        Assert.Contains("🌈 Полихромы ×120", WebUtility.HtmlDecode(game8));
-        var markup = XElement.Parse($"<root>{second}</root>");
-        Assert.Equal(other.GetRedemptionUrl("SAME").AbsoluteUri, Assert.Single(markup.Elements("a")).Attribute("href")?.Value);
-        Assert.All(rewards, reward => Assert.Contains($"{reward.Label} ×10", markup.Value));
-        Assert.Contains("\nДобавлен на Second source 8 декабря\n", second);
+        var html = Text(Assert.Single(api.Calls, call => call.Method == "sendMessage"));
+        Assert.Contains("Game8, Prydwen", html);
+        Assert.Contains("<code>SAME</code>", html);
+        Assert.Contains("code=SAME", html);
     }
 
     [Fact]
@@ -123,17 +62,16 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
         Apply(Code("ZZZCODE"));
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([planetCode], null)));
 
-        foreach (var (pair, format) in new[] { (Pair, "Текст"), (PetitPlanet, "Ссылка") })
+        foreach (var pair in new[] { Pair, PetitPlanet })
         {
             await Command("/subscribe");
-            Assert.Contains($"pair:subscribe:{Pair.Id}", Buttons(api.Last("sendMessage")));
-            Assert.Contains($"pair:subscribe:{PetitPlanet.Id}", Buttons(api.Last("sendMessage")));
-            await Callback(ButtonData(api.Last("sendMessage"), $"{pair.GameName} × {pair.SourceName}"));
-            await Callback(ButtonData(api.Last("editMessageText"), format));
+            Assert.Contains($"game:subscribe:{Pair.Id}", Buttons(api.Last("sendMessage")));
+            Assert.Contains($"game:subscribe:{PetitPlanet.Id}", Buttons(api.Last("sendMessage")));
+            await Callback(ButtonData(api.Last("sendMessage"), $"{pair.GameName}"));
             await Callback(ButtonData(api.Last("editMessageText"), "Подтвердить"));
         }
 
-        await Callback($"confirm:{Pair.Id}:text", chat: Other);
+        await Callback($"confirm:{Pair.Id}", chat: Other);
         using var delivery = CreateDeliveryWorker();
         var welcomeStart = api.Calls.Count;
         await DrainDeliveriesAsync(delivery, token);
@@ -155,14 +93,11 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
         var subscriptions = api.Last("sendMessage");
         Assert.Contains("Zenless Zone Zero", Text(subscriptions));
         Assert.Contains("Petit Planet", Text(subscriptions));
-        var formatButton = ButtonData(subscriptions, "Petit Planet × Game8");
-        await Callback(formatButton);
-        await Callback(ButtonData(api.Last("editMessageText"), "Текст"));
 
         foreach (var command in new[] { "codes", "new" })
         {
             await Command($"/{command}");
-            await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet × Game8"));
+            await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet"));
             var card = api.Last("editMessageText");
             Assert.Contains("Petit Planet", Text(card));
             Assert.Contains("<code>PLANET</code>", Text(card));
@@ -175,7 +110,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
         Assert.Empty(store.GetDueImmediateDeliveries(10));
 
         await Command("/unsubscribe");
-        await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet × Game8"));
+        await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet"));
         await Callback(ButtonData(api.Last("editMessageText"), "Отписаться"));
         Assert.Equal(Pair.Id, Assert.Single(store.GetSubscriptions(Owner)).GameId);
         Assert.Equal(18, store.GetNotificationHour(Owner));
@@ -223,10 +158,10 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
         foreach (var (pair, fixture) in pairFixtures)
         {
             pages.Add(pair.Pages[1].SourceUrl, "<html>Incomplete</html>");
-            pages.Add(pair.SourceUrl, await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, fixture), token));
+            pages.Add(pair.Game8Url, await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, fixture), token));
         }
 
-        var planetHtml = pages[PetitPlanet.SourceUrl];
+        var planetHtml = pages[PetitPlanet.Game8Url];
         var requested = new List<Uri>();
         var acceptancePath = Path.ChangeExtension(path, "acceptance.db");
         var keyFile = Path.Combine(Path.GetDirectoryName(path)!, "test-database-key");
@@ -251,20 +186,19 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
                 Assert.Equal(7, catalog.GetCatalog(Pair.Id).ActiveCodes.Count);
                 Assert.Equal(5, catalog.GetCatalog(genshin.Id).ActiveCodes.Count);
                 Assert.Equal(7, catalog.GetCatalog(starRail.Id).ActiveCodes.Count);
-                await UseButtonAsync(handler, Owner, $"confirm:{Pair.Id}:text");
-                await UseButtonAsync(handler, Owner, $"confirm:{PetitPlanet.Id}:link");
-                await UseButtonAsync(handler, Other, $"confirm:{Pair.Id}:text");
+                await UseButtonAsync(handler, Owner, $"confirm:{Pair.Id}");
+                await UseButtonAsync(handler, Owner, $"confirm:{PetitPlanet.Id}");
+                await UseButtonAsync(handler, Other, $"confirm:{Pair.Id}");
                 foreach (var (chat, pair) in new[] { (Owner, genshin), (Other, starRail) })
                 {
-                    await UseButtonAsync(handler, chat, $"pair:codes:{pair.Id}");
+                    await UseButtonAsync(handler, chat, $"game:codes:{pair.Id}");
                     var html = Text(api.Last("editMessageText"));
                     foreach (var active in catalog.GetCatalog(pair.Id).ActiveCodes)
                     {
-                        Assert.Contains($"<a href=\"{pair.GetRedemptionUrl(active.Code)}\">{active.Code}</a>", html);
+                        Assert.Contains($"<a href=\"{pair.GetRedemptionUrl(active.Code)}\">Активировать</a>", html);
                     }
                     await UseButtonAsync(handler, chat, "subscribe");
-                    await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), $"{pair.GameName} × Game8"));
-                    await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), "Ссылка"));
+                    await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), $"{pair.GameName}"));
                     await UseButtonAsync(handler, chat, ButtonData(api.Last("editMessageText"), "Подтвердить"));
                 }
 
@@ -272,19 +206,19 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
                 Assert.Equal(5, api.Count("sendMessage"));
                 var genshinWelcome = MessageFor(genshin);
                 Assert.Equal(Owner, ChatId(genshinWelcome));
-                Assert.Contains("<a href=\"https://genshin.hoyoverse.com/ru/gift?code=BDDXLL2RKD9S\">BDDXLL2RKD9S</a>", Text(genshinWelcome));
+                Assert.Contains("<a href=\"https://genshin.hoyoverse.com/ru/gift?code=BDDXLL2RKD9S\">Активировать</a>", Text(genshinWelcome));
                 Assert.DoesNotContain("game8.co", Text(genshinWelcome));
                 Assert.Contains("🌟 Камень Истока ×60", WebUtility.HtmlDecode(Text(genshinWelcome)));
                 Assert.DoesNotContain("THEWORLDSHELOVES", Text(genshinWelcome));
                 var starRailWelcome = MessageFor(starRail);
                 Assert.Equal(Other, ChatId(starRailWelcome));
-                Assert.Contains("<a href=\"https://hsr.hoyoverse.com/gift?code=AeonAha\">AeonAha</a>", Text(starRailWelcome));
+                Assert.Contains("<a href=\"https://hsr.hoyoverse.com/gift?code=AeonAha\">Активировать</a>", Text(starRailWelcome));
                 Assert.DoesNotContain("game8.co", Text(starRailWelcome));
                 Assert.Contains("💎 Звёздный нефрит ×50", WebUtility.HtmlDecode(Text(starRailWelcome)));
                 var planetWelcome = Assert.Single(api.Calls, call => call.Method == "sendMessage" && Text(call).Contains("Petit Planet"));
                 var welcomeText = WebUtility.HtmlDecode(Text(planetWelcome));
-                var secondSource = PetitPlanet with { Id = "petit-planet-source2", SourceId = "source2", SourceName = "Second source" };
-                var secondSourceCards = TelegramCards.Render(secondSource.SourceName, secondSource, SubscriptionFormat.Text, planetCodes);
+                var secondSource = PetitPlanet with { Id = "petit-planet-source2" };
+                var secondSourceCards = TelegramCards.Render("Second source", secondSource, planetCodes);
                 var secondSourceText = WebUtility.HtmlDecode(string.Join("\n", secondSourceCards));
                 string[] rewardLabels =
                 [
@@ -298,9 +232,9 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
                 });
 
                 clock.Now = clock.Now.AddDays(1);
-                pages[PetitPlanet.SourceUrl] = planetHtml.Insert(planetHtml.IndexOf("</table>", StringComparison.Ordinal), newRow);
-                pages[genshin.SourceUrl] = pages[genshin.SourceUrl].Replace("BDDXLL2RKD9S", "GENSHINNEW2026", StringComparison.Ordinal);
-                pages[starRail.SourceUrl] = pages[starRail.SourceUrl].Replace("AeonAha", "StarRailNew2026", StringComparison.Ordinal);
+                pages[PetitPlanet.Game8Url] = planetHtml.Insert(planetHtml.IndexOf("</table>", StringComparison.Ordinal), newRow);
+                pages[genshin.Game8Url] = pages[genshin.Game8Url].Replace("BDDXLL2RKD9S", "GENSHINNEW2026", StringComparison.Ordinal);
+                pages[starRail.Game8Url] = pages[starRail.Game8Url].Replace("AeonAha", "StarRailNew2026", StringComparison.Ordinal);
                 await work.RunDueChecksAsync(token);
                 await DrainDeliveriesAsync(delivery, token);
 
@@ -312,7 +246,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
                 Assert.Contains("https://hsr.hoyoverse.com/gift?code=StarRailNew2026", Text(starRailNotice));
                 var notice = MessageFor(PetitPlanet, skip: 5);
                 Assert.Equal(Owner, ChatId(notice));
-                Assert.Contains("Petit Planet × Game8 — новые коды", WebUtility.HtmlDecode(Text(notice)));
+                Assert.Contains("Petit Planet — новые коды", WebUtility.HtmlDecode(Text(notice)));
                 Assert.Contains("💎 Кварц ×3", WebUtility.HtmlDecode(Text(notice)));
                 Assert.Contains($"https://planet.hoyoverse.com/ru-ru/redeem?code={newCode}", Text(notice));
                 Assert.Contains(DatedLine("9 декабря"), Text(notice));
@@ -323,7 +257,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
                 lastSuccess = Assert.IsType<DateTimeOffset>(catalog.GetCatalog(PetitPlanet.Id).LastSuccessfulAt);
 
                 clock.Now = clock.Now.AddDays(1);
-                pages[PetitPlanet.SourceUrl] = "<html><title>Incomplete response</title></html>";
+                pages[PetitPlanet.Game8Url] = "<html><title>Incomplete response</title></html>";
                 Assert.Equal(clock.Now.AddHours(1), await work.RunDueChecksAsync(token));
                 await DrainDeliveriesAsync(delivery, token);
                 Assert.Equal(CheckResult.Retry, catalog.GetLatestCheck(PetitPlanet.Id)?.Result);
@@ -347,7 +281,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
 
             var reopenedHandler = restarted.Services.GetRequiredService<TelegramUpdateHandler>();
             await UseButtonAsync(reopenedHandler, Owner, "new");
-            await UseButtonAsync(reopenedHandler, Owner, ButtonData(api.Last("editMessageText"), "Petit Planet × Game8"));
+            await UseButtonAsync(reopenedHandler, Owner, ButtonData(api.Last("editMessageText"), "Petit Planet"));
             var card = Text(api.Last("editMessageText"));
             Assert.Contains(newCode, card);
             Assert.Contains(DatedLine("9 декабря"), card);

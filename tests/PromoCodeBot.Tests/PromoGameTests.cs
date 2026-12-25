@@ -25,7 +25,7 @@ public sealed class PromoGameTests
             PromoGame.GenshinImpact, PromoGame.HonkaiStarRail];
         var pair = Assert.Single(games, candidate => candidate.Id == id);
         Assert.Equal(["game8", pair.Game == GameId.PetitPlanet ? "petithub" : "prydwen"], pair.Pages.Select(page => page.SourceId));
-        Assert.Equal($"https://game8.co/games/{article}", pair.SourceUrl.AbsoluteUri);
+        Assert.Equal($"https://game8.co/games/{article}", pair.Game8Url.AbsoluteUri);
         Assert.StartsWith($"https://{redemption}?code=PTPL1204%26test", pair.GetRedemptionUrl("PTPL1204&test").AbsoluteUri);
     }
 }

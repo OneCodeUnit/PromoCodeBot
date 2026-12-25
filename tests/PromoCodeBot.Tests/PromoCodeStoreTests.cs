@@ -17,7 +17,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     private static readonly PromoGame Game8 = PromoGame.ZenlessZoneZero;
     private static readonly PromoGame PetitPlanet = PromoGame.PetitPlanet;
     private static readonly PromoGame OtherGame = Game8 with { Id = OtherPair };
-    private static readonly PromoGame OtherSource = Game8 with { Id = "zzz-source2", SourceId = "source2" };
+    private static readonly PromoGame OtherSource = Game8 with { Id = "zzz-source2" };
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-tests-{Guid.NewGuid():N}", "bot.db");
     private readonly TestClock clock = new(new DateTimeOffset(2031, 4, 9, 0, 0, 0, TimeSpan.Zero));
@@ -52,7 +52,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void AdditionalSiteDoesNotRequeueOrEraseMissingCodes()
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
         store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA") with { Sources = ["game8"] }, Code("BETA")));
         var batch = store.GetLatestBatch(Pair)!.Id;
         store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("alpha") with { Sources = ["prydwen"] }));
@@ -99,9 +99,9 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void FirstSnapshotQueuesActiveCodesForExistingSubscriptionsOfThisPair()
     {
-        var text = store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
-        var link = store.Subscribe(OtherChat, Pair, SubscriptionFormat.Link);
-        store.Subscribe(Chat, OtherPair, SubscriptionFormat.Link);
+        var text = store.Subscribe(Chat, Pair);
+        var link = store.Subscribe(OtherChat, Pair);
+        store.Subscribe(Chat, OtherPair);
         Assert.True(text.Created);
         Assert.Equal(SubscriptionCatalogStatus.WaitingForFirstCheck, text.CatalogStatus);
         Assert.Null(store.GetCatalog(Pair).LastSuccessfulAt);
@@ -137,9 +137,9 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(store.SetNotificationHour(Chat, 9));
         Assert.True(store.SetNotificationHour(OtherChat, 10));
         Assert.True(store.SetNotificationHour(laterChat, 11));
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
-        store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text);
-        store.Subscribe(laterChat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
+        store.Subscribe(OtherChat, Pair);
+        store.Subscribe(laterChat, Pair);
         clock.Now = detectedAt;
 
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
@@ -147,7 +147,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(OtherChat, Assert.Single(store.GetDueHourlyDeliveries(clock.Now)).Subscription.ChatId);
 
         store.SetNotificationHour(newcomer, 9);
-        store.Subscribe(newcomer, Pair, SubscriptionFormat.Text);
+        store.Subscribe(newcomer, Pair);
         Assert.Equal(DeliveryKind.Welcome,
             Assert.Single(store.GetDueImmediateDeliveries(10), job => job.Subscription.ChatId == newcomer).Kind);
 
@@ -167,8 +167,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     public void ChangingThePreferenceReschedulesPendingBatchesAcrossPairs()
     {
         store.SetNotificationHour(Chat, 16);
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
-        store.Subscribe(Chat, OtherPair, SubscriptionFormat.Link);
+        store.Subscribe(Chat, Pair);
+        store.Subscribe(Chat, OtherPair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         Assert.True(store.ApplySnapshot(OtherPair, FirstDay, 1, Snapshot(Code("BETA"))));
         Assert.Empty(store.GetDueImmediateDeliveries(10));
@@ -190,7 +190,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     public void EarlierNotificationTimeDoesNotOverrideAnExistingDeliveryDelay()
     {
         store.SetNotificationHour(Chat, 16);
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         ReadScalar($"UPDATE delivery_queue SET retry_after_utc = {clock.Now.AddHours(1).UtcTicks};");
 
@@ -213,8 +213,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         store.SetNotificationHour(Chat, 4);
         store.SetNotificationHour(OtherChat, 6);
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
-        store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
+        store.Subscribe(OtherChat, Pair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("ALPHA"), Code("BETA"))));
         var runnerClock = new TimerClock(clock.Now.AddHours(2).AddMinutes(15)); // 05:15 in Moscow.
@@ -272,8 +272,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         store.SetNotificationHour(Chat, 19);
         store.SetNotificationHour(OtherChat, 23);
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
-        store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
+        store.Subscribe(OtherChat, Pair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         RestoreVersionTwoQueueSchema();
         ReadScalar(
@@ -298,8 +298,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     public void CodesInTheSharedTableAreIsolatedByGameAndSource()
     {
         database.Initialize(Moscow, Game8, OtherGame, OtherSource);
-        var game8Subscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Subscription;
-        var otherSubscription = store.Subscribe(Chat, OtherSource.Id, SubscriptionFormat.Text).Subscription;
+        var game8Subscription = store.Subscribe(Chat, Pair).Subscription;
+        var otherSubscription = store.Subscribe(Chat, OtherSource.Id).Subscription;
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("SAME", 120))));
         Assert.True(store.ApplySnapshot(OtherPair, FirstDay, 1, Snapshot(Code("SAME", 15))));
         Assert.True(store.ApplySnapshot(OtherSource.Id, FirstDay, 1, Snapshot(Code("SAME", 300))));
@@ -320,7 +320,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void MigrationMovesExistingCodesAndKeepsLinkedState()
     {
-        var subscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Subscription;
+        var subscription = store.Subscribe(Chat, Pair).Subscription;
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         var batch = store.GetLatestBatch(Pair)!;
         RestoreVersionTwoQueueSchema();
@@ -354,8 +354,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     public void MigrationCombinesLegacySourceTablesAndRetainsPendingDeliveries()
     {
         database.Initialize(Moscow, Game8, OtherSource);
-        var zzzSubscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Subscription;
-        var secondSubscription = store.Subscribe(OtherChat, OtherSource.Id, SubscriptionFormat.Text).Subscription;
+        var zzzSubscription = store.Subscribe(Chat, Pair).Subscription;
+        var secondSubscription = store.Subscribe(OtherChat, OtherSource.Id).Subscription;
         var stream = ExpiredStream() with
         {
             ExpiresAt = clock.Now.ToOffset(TimeSpan.FromHours(8)).AddDays(-1),
@@ -371,7 +371,7 @@ public sealed class PromoCodeStoreTests : IDisposable
             [[new DeliveryFragment(Assert.Single(items).Identity, "<code>SAME</code>", "Saved link")]]));
         var savedPlan = Assert.IsType<DeliverySlot>(store.GetNextDeliveryPlan());
         var planPart = Assert.IsType<DeliveryPart>(store.GetDeliveryPart(savedPlan.Id));
-        RestoreVersionSevenCatalog("game8", OtherSource.SourceId);
+        RestoreVersionSevenCatalog("game8", "source2");
 
         using var connection = database.CreateConnection();
         SqliteConnection.ClearPool(connection);
@@ -401,7 +401,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void MigrationFromEncryptedVersionSixPreservesZzzAndPersistsDatesAcrossRestarts()
     {
-        var oldSubscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Subscription;
+        var oldSubscription = store.Subscribe(Chat, Pair).Subscription;
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ZZZCODE"))));
         var seed = database.ReadScheduleSeed();
         RestoreVersionSevenCatalog("game8");
@@ -436,8 +436,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     public void SharedGame8CodeKeysDatesAndQueuesStayIsolatedByGame()
     {
         database.Initialize(Moscow, Game8, PetitPlanet);
-        var zzzSubscription = store.Subscribe(Chat, Pair, SubscriptionFormat.Text).Subscription;
-        var planetSubscription = store.Subscribe(Chat, PetitPlanet.Id, SubscriptionFormat.Link).Subscription;
+        var zzzSubscription = store.Subscribe(Chat, Pair).Subscription;
+        var planetSubscription = store.Subscribe(Chat, PetitPlanet.Id).Subscription;
         var planetCode = Code("SAME", 10) with { SourceDateAdded = "12-08" };
 
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("SAME", 120))));
@@ -474,7 +474,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var nextDay = AdvanceDay();
         Assert.True(store.ApplySnapshot(Pair, nextDay, 1, Snapshot(Code("OLD"), Code("NEW"), ExpiredStream())));
 
-        var signup = store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        var signup = store.Subscribe(Chat, Pair);
         Assert.Equal(SubscriptionCatalogStatus.HasActiveCodes, signup.CatalogStatus);
         var welcome = Assert.Single(store.GetDueImmediateDeliveries(10));
         Assert.Equal(signup.Subscription, welcome.Subscription);
@@ -483,17 +483,14 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(["OLD", "NEW"], welcome.Codes.Select(code => code.Key));
         Assert.NotEqual(welcome.Codes[0].AppearanceId, welcome.Codes[1].AppearanceId);
 
-        var repeat = store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        var repeat = store.Subscribe(Chat, Pair);
         Assert.False(repeat.Created);
         Assert.Equal(signup.Subscription, repeat.Subscription);
-        Assert.False(store.ChangeFormat(OtherChat, Pair, signup.Subscription.Id, SubscriptionFormat.Text));
-        Assert.True(store.ChangeFormat(Chat, Pair, signup.Subscription.Id, SubscriptionFormat.Text));
-        Assert.Equal(SubscriptionFormat.Text, Assert.Single(store.GetDueImmediateDeliveries(10)).Subscription.Format);
         Assert.False(store.Unsubscribe(Chat, OtherPair, signup.Subscription.Id));
         Assert.True(store.Unsubscribe(Chat, Pair, signup.Subscription.Id));
         Assert.Empty(store.GetDueImmediateDeliveries(10));
 
-        var again = store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        var again = store.Subscribe(Chat, Pair);
         Assert.True(again.Created);
         Assert.NotEqual(signup.Subscription.Id, again.Subscription.Id);
         Assert.False(store.Unsubscribe(Chat, Pair, signup.Subscription.Id));
@@ -505,7 +502,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot()));
 
-        var signup = store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        var signup = store.Subscribe(Chat, Pair);
 
         Assert.Equal(SubscriptionCatalogStatus.NoActiveCodes, signup.CatalogStatus);
         Assert.NotNull(store.GetCatalog(Pair).LastSuccessfulAt);
@@ -542,7 +539,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void MetadataUpdatesAndReappearanceOfAnArchivedCodeKeepTheLatestBatch()
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"), Code("BETA"))));
         var first = store.GetLatestBatch(Pair)!;
 
@@ -578,7 +575,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void StreamExpiryTakesEffectBetweenChecksAndIsPermanent()
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        store.Subscribe(Chat, Pair);
         var expiry = clock.Now.AddHours(1).ToOffset(TimeSpan.FromHours(8));
         var stream = Code("STREAM") with { Sections = PromoCodeSection.Livestream, ExpiresAt = expiry, Note = "UTC+8" };
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(stream)));
@@ -591,7 +588,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal("UTC+8", ReadScalar("SELECT note FROM promo_codes WHERE code_key = 'STREAM';"));
         Assert.Equal(initialBatch.Id, store.GetLatestBatch(Pair)?.Id);
         Assert.Empty(store.GetLatestBatch(Pair)!.ActiveCodes);
-        Assert.Equal(SubscriptionCatalogStatus.NoActiveCodes, store.Subscribe(OtherChat, Pair, SubscriptionFormat.Text).CatalogStatus);
+        Assert.Equal(SubscriptionCatalogStatus.NoActiveCodes, store.Subscribe(OtherChat, Pair).CatalogStatus);
         Assert.Single(store.GetDueImmediateDeliveries(10));
 
         Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(stream with { ExpiresAt = expiry.AddDays(2) })));
@@ -606,7 +603,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [InlineData(false)]
     public void FallbackCannotReactivateAnExpiredCodeEvenWithANewDeadline(bool hasDeadline)
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        store.Subscribe(Chat, Pair);
         var old = Code("RETURNING") with { ExpiresAt = clock.Now.AddHours(1) };
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(old)));
         var oldBatch = store.GetLatestBatch(Pair)!.Id;
@@ -625,7 +622,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var old = new[] { "PREVIOUS1", "PREVIOUS2", "PREVIOUS3", "PREVIOUS4" };
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(old.Select(key => Code(key)).ToArray())));
         Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("CURRENT")) with { ArchivedKeys = old }));
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        store.Subscribe(Chat, Pair);
 
         var reopened = new PromoCodeStore(new SqliteDatabase(path, DatabaseKey), clock, Moscow);
         var fallback = old.Select(key => Code(key.ToLowerInvariant())).Append(Code("FRESH")).ToArray();
@@ -646,7 +643,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var expiry = clock.Now.AddHours(1);
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, Snapshot(code with { ExpiresAt = expiry })));
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, AdvanceDay(), 1, Snapshot()));
-        store.Subscribe(Chat, PetitPlanet.Id, SubscriptionFormat.Text);
+        store.Subscribe(Chat, PetitPlanet.Id);
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, AdvanceDay(), 3, Snapshot(code)));
         Assert.Empty(store.GetCatalog(PetitPlanet.Id).ActiveCodes);
         Assert.Empty(store.GetNewCodes(PetitPlanet.Id).Batch!.ActiveCodes);
@@ -694,7 +691,7 @@ public sealed class PromoCodeStoreTests : IDisposable
                      (genshin, 215, "genshin0928a"), (starRail, 235, "POMPOMPOWER") })
         {
             Assert.Equal((long)count, ReadScalar($"SELECT count(*) FROM promo_codes WHERE game_id = '{pair.Id}' AND declared_expired = 1;"));
-            store.Subscribe(Chat, pair.Id, SubscriptionFormat.Link);
+            store.Subscribe(Chat, pair.Id);
             Assert.True(store.ApplySnapshot(pair.Id, day, 3, Snapshot(Code(key), Code("FRESH"))));
             Assert.Equal("FRESH", Assert.Single(store.GetCatalog(pair.Id).ActiveCodes).Key);
         }
@@ -708,7 +705,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         database.Initialize(Moscow, Game8, PetitPlanet);
         ReadScalar("DELETE FROM promo_codes WHERE declared_expired = 1;");
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        store.Subscribe(Chat, Pair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 3,
             Snapshot(Code("HOLLOWRUN33"), Code("REMOVED"), Code("LIVE"))));
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 3,
@@ -760,7 +757,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void FallbackMergeRejectsAccumulatedCatalogWithoutChangingTheQueue()
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
         var first = Enumerable.Range(1, 250).Select(index => Code($"CODE{index}")).ToArray();
         var second = Enumerable.Range(251, 250).Select(index => Code($"CODE{index}")).ToArray();
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(first)));
@@ -778,7 +775,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void FailurePreservesSnapshotAndTheNextAttemptAcrossDatabaseInitialization()
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+        store.Subscribe(Chat, Pair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA"))));
         var lastSuccessfulAt = store.GetCatalog(Pair).LastSuccessfulAt;
         var batch = store.GetLatestBatch(Pair)!;
@@ -799,7 +796,6 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         Assert.Equal(13L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
-        Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
         Assert.Equal(batch.Id, reopened.GetLatestBatch(Pair)?.Id);
         Assert.Equal(job.Id, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Id);
@@ -822,7 +818,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var subscribe = Task.Run(async () =>
         {
             await start.Task;
-            return store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
+            return store.Subscribe(Chat, Pair);
         }, TestContext.Current.CancellationToken);
         var refresh = Task.Run(async () =>
         {
@@ -849,13 +845,13 @@ public sealed class PromoCodeStoreTests : IDisposable
         var nextDay = AdvanceDay();
         if (subscribeFirst)
         {
-            Assert.True(store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Created);
+            Assert.True(store.Subscribe(Chat, Pair).Created);
         }
 
         Assert.True(store.ApplySnapshot(Pair, nextDay, 1, Snapshot(Code("OLD"), Code("NEW"))));
         if (!subscribeFirst)
         {
-            Assert.True(store.Subscribe(Chat, Pair, SubscriptionFormat.Link).Created);
+            Assert.True(store.Subscribe(Chat, Pair).Created);
         }
 
         var jobs = store.GetDueImmediateDeliveries(10);
@@ -877,7 +873,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void FailureToQueueRollsBackSnapshotAndCycleCompletion()
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("OLD"))));
         var nextDay = AdvanceDay();
         ReadScalar(
@@ -906,7 +902,7 @@ public sealed class PromoCodeStoreTests : IDisposable
             BEGIN SELECT RAISE(ABORT, 'queue write failed'); END;
             """);
 
-        Assert.Throws<SqliteException>(() => store.Subscribe(Chat, Pair, SubscriptionFormat.Text));
+        Assert.Throws<SqliteException>(() => store.Subscribe(Chat, Pair));
 
         Assert.Empty(store.GetSubscriptions(Chat));
         Assert.Empty(store.GetDueImmediateDeliveries(10));
@@ -925,6 +921,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         ReadScalar("""
             ALTER TABLE checks ADD COLUMN retry_after_utc INTEGER;
             ALTER TABLE checks ADD COLUMN fallback_retry_after_utc INTEGER;
+            ALTER TABLE subscriptions ADD COLUMN format TEXT NOT NULL DEFAULT 'text';
             DROP TABLE source_checks;
             ALTER TABLE promo_codes DROP COLUMN sources;
             ALTER TABLE games RENAME TO pairs;
@@ -1054,7 +1051,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         ReadScalar($"""
             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < {count})
-            INSERT INTO subscriptions (chat_id, game_id, format) SELECT i, 'zzz', 'text' FROM n;
+            INSERT INTO subscriptions (chat_id, game_id) SELECT i, 'zzz' FROM n;
             INSERT INTO delivery_payloads(id, body) VALUES(1, '[]');
             INSERT INTO delivery_plans(subscription_id, payload_id, next_attempt_utc) SELECT id, 1, 1 FROM subscriptions;
             """);
@@ -1076,7 +1073,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void ReschedulingDuringRenderInvalidatesThePreparedPlan()
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.Subscribe(Chat, Pair);
         store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA")));
         store.PlanDelivery(store.GetDueImmediateDeliveries(1), (_, _) =>
         {
@@ -1091,8 +1088,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void SharedPayloadSurvivesUntilLastSubscriptionIsDeleted()
     {
-        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
-        store.Subscribe(OtherChat, Pair, SubscriptionFormat.Link);
+        store.Subscribe(Chat, Pair);
+        store.Subscribe(OtherChat, Pair);
         store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA")));
         foreach (var job in store.GetDueImmediateDeliveries(2))
         {
@@ -1112,7 +1109,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         ReadScalar("""
             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 130)
-            INSERT INTO subscriptions (chat_id, game_id, format) SELECT i, 'zzz', 'text' FROM n;
+            INSERT INTO subscriptions (chat_id, game_id) SELECT i, 'zzz' FROM n;
             INSERT INTO notification_hours SELECT chat_id, 4 FROM subscriptions;
             """);
         store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA")));

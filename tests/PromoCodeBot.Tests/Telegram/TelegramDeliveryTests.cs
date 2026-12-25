@@ -27,7 +27,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     public async Task LogsDeliveryWithoutChatIdOrPromoCode()
     {
         Apply(Code("PRIVATECODE"));
-        await Callback($"confirm:{Pair.Id}:text");
+        await Callback($"confirm:{Pair.Id}");
         var logger = new TestLogger<TelegramDeliveryWorker>();
         using var delivery = new TelegramDeliveryWorker(store, new HourlyNotificationQueue(store, clock, Moscow),
             new TelegramMessages(bot), [Pair], clock, logger);
@@ -43,7 +43,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     public async Task HourlyDeliveryCombinesDueBatchesForOneSubscription()
     {
         store.SetNotificationHour(Owner, 14);
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+        store.Subscribe(Owner, Pair.Id);
         Apply(Code("ALPHA"));
         clock.Now = clock.Now.AddDays(1);
         Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1,
@@ -73,8 +73,8 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     [InlineData(HttpStatusCode.Unauthorized, null, 60)]
     public async Task TelegramWidePauseSurvivesRestart(HttpStatusCode status, int? retryAfter, int expectedDelay)
     {
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
-        store.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Owner, Pair.Id);
+        store.Subscribe(Other, Pair.Id);
         Apply(Code("ALPHA"));
         var error = JsonSerializer.Serialize(new
         {
@@ -114,8 +114,8 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     [Fact]
     public async Task PermanentBadRequestCancelsOnlyTheRejectedDelivery()
     {
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
-        store.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Owner, Pair.Id);
+        store.Subscribe(Other, Pair.Id);
         Apply(Code("ALPHA"));
         api.OverrideSend = call => ChatId(call) == Owner
             ? FakeApi.Reply(HttpStatusCode.BadRequest, """
@@ -141,7 +141,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     [Fact]
     public async Task RepeatedTemporaryFailuresCapBackoffAtFiveMinutes()
     {
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Owner, Pair.Id);
         Apply(Code("ALPHA"));
         api.OverrideSend = _ => throw new HttpRequestException("Temporary mock network error");
         using var delivery = CreateDeliveryWorker();
@@ -169,7 +169,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     [Fact]
     public async Task RestartResumesAtTheFailedPartUsingCurrentFormatAndValidCodes()
     {
-        var subscription = store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text).Subscription;
+        var subscription = store.Subscribe(Owner, Pair.Id).Subscription;
         var a = Code("ALPHA") with { Note = new string('a', 2800) };
         var b = Code("BETA") with { Note = new string('b', 2800) };
         var c = Code("GAMMA") with { Note = new string('c', 2800) };
@@ -187,7 +187,6 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
         Assert.Equal(clock.Now.AddSeconds(5), store.GetNextDeliveryPlan()?.DueAt);
 
         var reopened = ReopenStore();
-        Assert.True(reopened.ChangeFormat(Owner, Pair.Id, subscription.Id, SubscriptionFormat.Link));
         Assert.True(reopened.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([a, b], null) { ArchivedKeys = ["GAMMA"] }));
         Assert.True(reopened.ApplySnapshot(Pair.Id, FirstDay.AddDays(2), 3, new PromoCodeSnapshot([c], null)));
         using var resumedDelivery = CreateDeliveryWorker(reopened);
@@ -218,9 +217,9 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
             Note = new string('b', 2800),
             Rewards = [new PromoCodeReward("Quartz", 3, null)]
         };
-        var subscription = store.Subscribe(Owner, PetitPlanet.Id, SubscriptionFormat.Text).Subscription;
+        var subscription = store.Subscribe(Owner, PetitPlanet.Id).Subscription;
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([first, second], null)));
-        var cards = TelegramCards.Render("Petit Planet", PetitPlanet, SubscriptionFormat.Text, [first, second]);
+        var cards = TelegramCards.Render("Petit Planet", PetitPlanet, [first, second]);
         Assert.Equal(2, cards.Count);
         Assert.Contains(DatedLine("8 декабря"), cards[0]);
         Assert.Contains(DatedLine("29 февраля"), cards[1]);
@@ -234,7 +233,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
             var fragment = Assert.Single(draft.Parts[1]);
             draft.Parts[1][0] = fragment with
             {
-                Link = fragment.Link +
+                Text = fragment.Text +
                     $"\n{WebUtility.HtmlEncode("🎁 ")}<a href=\"https://game8.co/coin\">{WebUtility.HtmlEncode("Dough ×5")}</a>" +
                     $"\n{WebUtility.HtmlEncode("🎁 ")}<a href=\"https://elsewhere.example/reward\">{WebUtility.HtmlEncode("Curio Sea Whistle ×2")}</a>"
             };
@@ -246,7 +245,6 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
         Assert.Contains("<code>ALPHA</code>", Text(api.Last("sendMessage")));
 
         var reopened = ReopenStore();
-        Assert.True(reopened.ChangeFormat(Owner, PetitPlanet.Id, subscription.Id, SubscriptionFormat.Link));
         using var resumedDelivery = CreateDeliveryWorker(reopened);
         clock.Now = clock.Now.AddSeconds(1);
         await resumedDelivery.RunOneAsync(token);
@@ -259,7 +257,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
         Assert.Contains("🪙 Монетка ×5\n🎺 Чудесный морской рожок ×2", markup.Value);
         var anchor = Assert.Single(markup.Elements("a"));
         Assert.Equal("https://planet.hoyoverse.com/ru-ru/redeem?code=BETA", anchor.Attribute("href")?.Value);
-        Assert.Equal("BETA", anchor.Value);
+        Assert.Equal("Активировать", anchor.Value);
         Assert.InRange(markup.Value.Length, 1, 4096);
         Assert.Null(reopened.GetNextDeliveryPlan());
         Assert.Equal(2, api.Count("sendMessage"));
@@ -268,7 +266,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     [Fact]
     public async Task ExpiringBetweenPlanningAndDeliveryCompletesWithoutSending()
     {
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Owner, Pair.Id);
         var expiresAt = clock.Now.AddSeconds(5);
         Apply(Code("STREAM") with { Sections = PromoCodeSection.Livestream, ExpiresAt = expiresAt });
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
@@ -286,8 +284,8 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     [Fact]
     public async Task BlockedChatStopsReceivingBatchesAndAnotherChatCanStillReceive()
     {
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
-        store.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Owner, Pair.Id);
+        store.Subscribe(Other, Pair.Id);
         Apply(Code("ALPHA"));
         api.OverrideSend = call => call.Payload.GetProperty("chat_id").GetInt64() == Owner
             ? FakeApi.Reply(HttpStatusCode.Forbidden, """
@@ -319,7 +317,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     public async Task SenderSkipsAStoredPlanAfterUnsubscription()
     {
         Apply(Code("ALPHA"));
-        var subscription = store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text).Subscription;
+        var subscription = store.Subscribe(Owner, Pair.Id).Subscription;
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
         store.PlanDelivery([job], (kind, items) => TelegramCards.Plan(Pair, kind, items));
         Assert.True(store.Unsubscribe(Owner, Pair.Id, subscription.Id));
@@ -337,7 +335,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
         var backgroundClock = new TimerClock(clock.Now);
         var storage = new PromoCodeStore(new SqliteDatabase(path, DatabaseKey), backgroundClock, Moscow);
         Assert.True(storage.ApplySnapshot(Pair.Id, FirstDay, 1, new PromoCodeSnapshot([Code("ALPHA")], null)));
-        storage.Subscribe(Other, Pair.Id, SubscriptionFormat.Text);
+        storage.Subscribe(Other, Pair.Id);
         var job = Assert.Single(storage.GetDueImmediateDeliveries(10));
         storage.PlanDelivery([job], (kind, items) => TelegramCards.Plan(Pair, kind, items));
         var pending = Assert.IsType<DeliverySlot>(storage.GetNextDeliveryPlan());
@@ -358,7 +356,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
             Assert.Equal(retryDelay, senderWait.DueAfter);
             Assert.Equal(0, api.Count("sendMessage"));
 
-            storage.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+            storage.Subscribe(Owner, Pair.Id);
             var resumedWait = await backgroundClock.Timers.Reader.ReadAsync(timeout.Token);
 
             var welcome = Assert.Single(api.Calls, call => call.Method == "sendMessage");
@@ -377,7 +375,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     [Fact]
     public async Task BadRequestPreservesRemainingParts()
     {
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Owner, Pair.Id);
         Apply(new[] { "ALPHA", "BETA", "GAMMA" }.Select(name => Code(name) with { Note = new string('a', 2800) }).ToArray());
         using var worker = CreateDeliveryWorker();
         for (var index = 0; index < 3; index++)
@@ -395,7 +393,7 @@ public sealed class TelegramDeliveryTests : TelegramTestContext
     [Fact]
     public async Task ChangingHourMovesAnUnstartedPlan()
     {
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(Owner, Pair.Id);
         Apply(Code("ALPHA"));
         store.PlanDelivery(store.GetDueImmediateDeliveries(1), (kind, items) => TelegramCards.Plan(Pair, kind, items));
         var plan = Assert.IsType<DeliverySlot>(store.GetNextDeliveryPlan());

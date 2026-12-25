@@ -15,7 +15,7 @@ internal static partial class TelegramCards
     private const int LinkByteLimit = 2048;
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
     /// <summary>Формирует HTML-карточки каталога и разбивает их по ограничению Telegram на длину сообщения.</summary>
-    public static IReadOnlyList<string> Render(string heading, PromoGame pair, SubscriptionFormat format,
+    public static IReadOnlyList<string> Render(string heading, PromoGame pair,
         IReadOnlyList<PromoCode> active, string? note = null)
     {
         var blocks = new List<IReadOnlyList<Part[]>> { new Part[][] { [new(heading, "b")] } };
@@ -24,7 +24,7 @@ internal static partial class TelegramCards
             blocks.Add(new Part[][] { [new("Действующих кодов нет.")] });
         }
 
-        blocks.AddRange(active.Select(code => CodeBlock(pair, format, code)));
+        blocks.AddRange(active.Select(code => CodeBlock(pair, code)));
         if (!string.IsNullOrWhiteSpace(note))
         {
             blocks.Add(new Part[][] { [new(note)] });
@@ -88,7 +88,7 @@ internal static partial class TelegramCards
     public static DeliveryDraft Plan(PromoGame pair, DeliveryKind kind, IReadOnlyList<DeliveryItem> items)
     {
         // План хранит обе версии каждого фрагмента, чтобы формат подписки можно было применить при отправке.
-        var title = $"{pair.GameName} × {pair.SourceName} — {(kind == DeliveryKind.Welcome ? "действующие коды" : "новые коды")}";
+        var title = $"{pair.GameName} — {(kind == DeliveryKind.Welcome ? "действующие коды" : "новые коды")}";
         var heading = $"<b>{Escape(title)}</b>";
         var limit = MessageLimit - title.Length - 2;
         var byteLimit = HtmlByteLimit - Encoding.UTF8.GetByteCount(heading) - 2;
@@ -104,10 +104,8 @@ internal static partial class TelegramCards
         var linkBytes = 0;
         foreach (var item in items)
         {
-            var text = CodeBlock(pair, SubscriptionFormat.Text, item.Code)
-                .SelectMany(line => RenderLine(line, limit)).ToArray();
-            var link = CodeBlock(pair, SubscriptionFormat.Link, item.Code)
-                .SelectMany(line => RenderLine(line, limit)).ToArray();
+            var text = CodeBlock(pair, item.Code).SelectMany(line => RenderLine(line, limit)).ToArray();
+            var link = text;
             var wholeText = JoinLines(text);
             var wholeLink = JoinLines(link);
             if (wholeText.Length <= limit && wholeText.HtmlBytes <= byteLimit && wholeLink.HtmlBytes <= byteLimit)
@@ -155,16 +153,28 @@ internal static partial class TelegramCards
         }
     }
 
-    private static List<Part[]> CodeBlock(PromoGame pair, SubscriptionFormat format, PromoCode code)
+    private static List<Part[]> CodeBlock(PromoGame pair, PromoCode code)
     {
-        var codePart = format == SubscriptionFormat.Link && RedemptionLink(pair, code.Code) is { } link
-            ? new Part(code.Code, Link: link)
-            : new Part(code.Code, "code");
-        var result = new List<Part[]> { code.Region is { Length: > 0 } region ? [codePart, new($" {region}")] : [codePart] };
+        var line = new List<Part> { new(code.Code, "code") };
+        if (RedemptionLink(pair, code.Code) is { } link)
+        {
+            line.Add(new(" · "));
+            line.Add(new("Активировать", Link: link));
+        }
+        if (!string.IsNullOrEmpty(code.Region))
+        {
+            line.Add(new($" {code.Region}"));
+        }
+        var result = new List<Part[]> { line.ToArray() };
+        if (code.Sources.Length > 0)
+        {
+            var names = code.Sources.Select(id => pair.Pages.FirstOrDefault(page => page.SourceId == id)?.SourceName ?? id);
+            result.Add([new($"Источники — {string.Join(", ", names)}")]);
+        }
         if (code.SourceDateAdded is { } dateAdded &&
             DateOnly.TryParseExact($"2000-{dateAdded}", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
         {
-            result.Add([new($"Добавлен на {pair.SourceName} {date.ToString("d MMMM", Russian)}")]);
+            result.Add([new($"Добавлен на Game8 {date.ToString("d MMMM", Russian)}")]);
         }
 
         var rewardLabels = RewardLocalization.For(pair.Game);

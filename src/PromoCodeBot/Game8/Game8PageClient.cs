@@ -12,7 +12,7 @@ public sealed class Game8PageClient(HttpClient httpClient, TimeProvider? timePro
     private long? lastFinished;
 
     /// <summary>Загружает страницы всех игр по очереди с паузой после каждого запроса к Game8.</summary>
-    public Task<string> GetHtmlAsync(PromoGame game, CancellationToken token) => GetHtmlAsync(game.Pages[0], token);
+    public Task<string> GetHtmlAsync(PromoGame game, CancellationToken token) => GetHtmlAsync(game.Pages.Single(page => page.SourceId == "game8"), token);
 
     public async Task<string> GetHtmlAsync(SourcePage pair, CancellationToken cancellationToken)
     {

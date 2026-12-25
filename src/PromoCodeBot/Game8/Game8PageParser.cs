@@ -77,7 +77,7 @@ public sealed partial class Game8PageParser
                 foreach (var link in block.QuerySelectorAll("li > a:first-child[href]"))
                 {
                     var code = ReadText(link);
-                    if (IsCode(code) && ReadWebUrl(pair.SourceUrl, link.GetAttribute("href")) == pair.GetRedemptionUrl(code))
+                    if (IsCode(code) && ReadWebUrl(pair.Game8Url, link.GetAttribute("href")) == pair.GetRedemptionUrl(code))
                     {
                         keys.Add(code.ToUpperInvariant());
                     }
@@ -169,7 +169,7 @@ public sealed partial class Game8PageParser
         var redemptionHost = pair.GetRedemptionUrl("").Host;
         if (!context.Any(h => Regex.IsMatch(h.Text, game, HeadingOptions)) &&
             !table.QuerySelectorAll("td a[href*='code=']").Any(link =>
-                ReadWebUrl(pair.SourceUrl, link.GetAttribute("href"))?.Host == redemptionHost))
+                ReadWebUrl(pair.Game8Url, link.GetAttribute("href"))?.Host == redemptionHost))
         {
             throw new InvalidDataException($"Game8 could not identify {pair.GameName} in the active codes section.");
         }

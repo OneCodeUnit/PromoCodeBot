@@ -34,7 +34,7 @@ public sealed class FallbackSourceTests
     [InlineData(GameId.GenshinImpact, "genshin-impact")]
     public void ReadsOnlyActiveCardsForTheRequestedGame(GameId game, string path)
     {
-        var pair = (PromoGame.ZenlessZoneZero with { Game = game }).Pages[1];
+        var pair = new[] { PromoGame.ZenlessZoneZero, PromoGame.HonkaiStarRail, PromoGame.GenshinImpact }.Single(g => g.Game == game).Pages[1];
         var url = $"https://www.prydwen.gg/{path}/codes";
         Assert.Equal(new Uri(url), pair.SourceUrl);
         var snapshot = CardSource.Parse(Prydwen(url, "MixedCase"), pair);

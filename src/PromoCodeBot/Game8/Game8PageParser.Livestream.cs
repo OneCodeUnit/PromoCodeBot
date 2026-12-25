@@ -47,7 +47,7 @@ public sealed partial class Game8PageParser
 
         if (!genshin && codeChapters.Any(block => block.LocalName == "ul" &&
             block.QuerySelectorAll("a[href]").Any(link =>
-                ReadWebUrl(pair.SourceUrl, link.GetAttribute("href"))?.Host == pair.GetRedemptionUrl("").Host) &&
+                ReadWebUrl(pair.Game8Url, link.GetAttribute("href"))?.Host == pair.GetRedemptionUrl("").Host) &&
             (livestreamHeading < 0 || !blocks[(livestreamHeading + 1)..FindBoundary(blocks, livestreamHeading, "h1", "h2", "h3", "h4")].Contains(block))))
         {
             throw new InvalidDataException("Unrecognized Star Rail redemption list outside the livestream section.");
@@ -69,7 +69,7 @@ public sealed partial class Game8PageParser
             var links = item.Children;
             var code = links.Length > 0 ? ReadText(links[0]) : "";
             if (item.LocalName != "li" || links.Length < 2 || links.Any(link => !link.Matches("a[href]")) ||
-                !IsCode(code) || ReadWebUrl(pair.SourceUrl, links[0].GetAttribute("href")) != pair.GetRedemptionUrl(code) ||
+                !IsCode(code) || ReadWebUrl(pair.Game8Url, links[0].GetAttribute("href")) != pair.GetRedemptionUrl(code) ||
                 links[0].NextSibling?.TextContent.Trim() != "(")
             {
                 throw new InvalidDataException("Expected a Star Rail livestream code link followed by reward links.");
@@ -84,7 +84,7 @@ public sealed partial class Game8PageParser
                     throw new InvalidDataException($"Unrecognized livestream rewards for {code}.");
                 }
 
-                return ReadLinkedReward(link, amount[..^1].TrimEnd(), pair.SourceUrl);
+                return ReadLinkedReward(link, amount[..^1].TrimEnd(), pair.Game8Url);
             }).ToArray();
             return new PromoCode(code, code.ToUpperInvariant(), Region: null, rewards, PromoCodeSection.Livestream,
                 Note: null, ExpiresAt: null, DeclaredExpired: false);

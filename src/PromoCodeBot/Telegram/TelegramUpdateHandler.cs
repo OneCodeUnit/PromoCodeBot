@@ -46,7 +46,7 @@ internal sealed class TelegramUpdateHandler(
                 await bot.AnswerCallbackQuery(callback.Id, cancellationToken: cancellationToken);
             }
             catch (ApiRequestException error) when (error.ErrorCode == 400 &&
-                fields[0] is "hour" or "menu" or "codes" or "new" or "card" or "notifications" or "subscriptions" or "pair")
+                fields[0] is "hour" or "menu" or "codes" or "new" or "card" or "notifications" or "subscriptions" or "game")
             {
                 // Истёк срок ответа на кнопку. Разрешены только навигация и идемпотентный выбор часа.
             }
@@ -64,7 +64,7 @@ internal sealed class TelegramUpdateHandler(
     {
         ["start"] => StartAsync(target),
         ["menu"] => ShowStartAsync(target),
-        ["subscribe" or "subscribe-list"] => ShowPairsAsync(target, fields[0]),
+        ["subscribe" or "subscribe-list"] => ShowGamesAsync(target, fields[0]),
         ["subscriptions"] => ShowSubscriptionsAsync(target, removeOnly: false),
         ["unsubscribe"] => ShowSubscriptionsAsync(target, removeOnly: true),
         ["codes" or "new"] => OpenCodesAsync(target, fields[0]),
@@ -72,24 +72,15 @@ internal sealed class TelegramUpdateHandler(
         ["hour", var hour, ..] when (fields.Length == 2 || fields is [_, _, "subscriptions"]) &&
             (hour == "now" || (TryReadId(hour, out var value) && value <= 23)) =>
             SetNotificationHourAsync(target, hour == "now" ? null : int.Parse(hour, CultureInfo.InvariantCulture), ParentMenu(fields)),
-        ["game", "subscribe" or "subscribe-list" or "codes" or "new", var id] when games.ContainsKey(id) =>
-            ShowPairsAsync(target, fields[1]),
-        ["pair", "subscribe" or "subscribe-list", var id] when games.TryGetValue(id, out var pair) =>
-            ShowSignupFormatAsync(target, pair, fields[1]),
-        ["pair", "codes" or "new", var id] when games.TryGetValue(id, out var pair) =>
+        ["game", "subscribe" or "subscribe-list", var id] when games.TryGetValue(id, out var pair) =>
+            ShowConfirmationAsync(target, pair, fields[1]),
+        ["game", "codes" or "new", var id] when games.TryGetValue(id, out var pair) =>
             ShowCodesAsync(target, fields[1], pair, fields[1]),
         ["card", "codes" or "new", var id, var page, ..]
             when (fields.Length == 4 || fields is [_, _, _, _, "menu"]) && games.TryGetValue(id, out var pair) &&
                 int.TryParse(page, NumberStyles.None, CultureInfo.InvariantCulture, out var index) =>
             ShowCodesAsync(target, fields[1], pair, fields.Length == 5 ? "menu" : fields[1], index),
-        ["signup" or "signup-list", var id, "text" or "link"] when games.TryGetValue(id, out var pair) =>
-            ShowConfirmationAsync(target, pair, ParseFormat(fields[2]), fields[0] == "signup-list" ? "subscribe-list" : "subscribe"),
-        ["confirm", var id, "text" or "link"] when games.TryGetValue(id, out var pair) =>
-            ConfirmAsync(target, pair, ParseFormat(fields[2])),
-        ["format", var id, var subscriptionId] when games.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
-            ShowFormatChangeAsync(target, pair, enrollment),
-        ["set", var id, var subscriptionId, "text" or "link"] when games.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
-            ChangeFormatAsync(target, pair, enrollment, ParseFormat(fields[3])),
+        ["confirm", var id] when games.TryGetValue(id, out var game) => ConfirmAsync(target, game),
         ["delete" or "delete-list", var id, var subscriptionId] when games.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
             ShowUnsubscribeConfirmationAsync(target, pair, enrollment, fields[0] == "delete-list" ? "unsubscribe" : "subscriptions"),
         ["confirm-delete", var id, var subscriptionId] when games.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
@@ -112,24 +103,20 @@ internal sealed class TelegramUpdateHandler(
                 [Button("Все коды", "codes"), Button("Новые", "new")],
                 [Button("Мои подписки", "subscriptions"), Button("Время уведомлений", "notifications")]));
 
-    private Task ShowPairsAsync(ChatTarget target, string action) =>
-        messages.MenuAsync(target, "Выберите игру и источник.",
+    private Task ShowGamesAsync(ChatTarget target, string action) =>
+        messages.MenuAsync(target, "Выберите игру.",
             WithBack(action == "subscribe-list" ? "subscriptions" : "menu", games.Values
-                .Select(pair => new[] { Button(PairLabel(pair), $"pair:{action}:{pair.Id}") }).ToArray()));
+                .Select(pair => new[] { Button(PairLabel(pair), $"game:{action}:{pair.Id}") }).ToArray()));
 
-    private Task ShowSignupFormatAsync(ChatTarget target, PromoGame pair, string action) =>
-        messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nВыберите формат промокодов.",
-            FormatKeyboard($"{(action == "subscribe-list" ? "signup-list" : "signup")}:{pair.Id}", action));
-
-    private Task ShowConfirmationAsync(ChatTarget target, PromoGame pair, SubscriptionFormat format, string action) =>
-        messages.MenuAsync(target, $"Подписаться на <b>{PairName(pair)}</b>?\n({FormatLabel(format)}).",
-            WithBack($"pair:{action}:{pair.Id}",
-                [Button("Подтвердить", $"confirm:{pair.Id}:{FormatId(format)}"),
+    private Task ShowConfirmationAsync(ChatTarget target, PromoGame pair, string action) =>
+        messages.MenuAsync(target, $"Подписаться на <b>{PairName(pair)}</b>?",
+            WithBack(action,
+                [Button("Подтвердить", $"confirm:{pair.Id}"),
                  Button("Отмена", action == "subscribe-list" ? "subscriptions" : "menu")]));
 
-    private async Task ConfirmAsync(ChatTarget target, PromoGame pair, SubscriptionFormat format)
+    private async Task ConfirmAsync(ChatTarget target, PromoGame pair)
     {
-        var result = store.Subscribe(target.Id, pair.Id, format);
+        var result = store.Subscribe(target.Id, pair.Id);
         if (!result.Created)
         {
             await messages.MenuAsync(target, $"Подписка на <b>{PairName(pair)}</b> уже оформлена.",
@@ -139,7 +126,7 @@ internal sealed class TelegramUpdateHandler(
 
         var status = result.CatalogStatus switch
         {
-            SubscriptionCatalogStatus.WaitingForFirstCheck => "\nЖду первой проверки источника.",
+            SubscriptionCatalogStatus.WaitingForFirstCheck => "\nЖду первой проверки игры.",
             SubscriptionCatalogStatus.NoActiveCodes => "\nДействующих кодов пока нет.",
             _ => ""
         };
@@ -161,7 +148,7 @@ internal sealed class TelegramUpdateHandler(
             var id = FormattableString.Invariant($"{pair.Id}:{subscription.Id}");
             rows.Add(removeOnly
                 ? [Button(PairLabel(pair), $"delete-list:{id}")]
-                : [Button(PairLabel(pair), $"format:{id}"), Button("Отписаться", $"delete:{id}")]);
+                : [Button($"Отписаться от {PairLabel(pair)}", $"delete:{id}")]);
         }
 
         if (removeOnly)
@@ -175,7 +162,7 @@ internal sealed class TelegramUpdateHandler(
 
         var header = subscriptions.Length == 0 ? "Активных подписок пока нет." :
             removeOnly ? "Выберите подписку для отмены." : "<b>Мои подписки</b>";
-        var lines = subscriptions.Select(subscription => $"{PairName(games[subscription.GameId])} ({FormatLabel(subscription.Format)})");
+        var lines = subscriptions.Select(subscription => $"{PairName(games[subscription.GameId])}");
         return messages.MenuAsync(target, string.Join("\n", lines.Prepend(header)), WithBack("menu", rows.ToArray()));
     }
 
@@ -189,17 +176,6 @@ internal sealed class TelegramUpdateHandler(
         store.DeleteChatData(target.Id);
         return messages.MenuAsync(target, "Ваши данные удалены из базы бота.", WithBack("menu"));
     }
-
-    private Task ShowFormatChangeAsync(ChatTarget target, PromoGame pair, long enrollment) =>
-        OwnsSubscription(target, pair, enrollment)
-            ? messages.MenuAsync(target, $"Выберите формат для <b>{PairName(pair)}</b>.",
-                FormatKeyboard(FormattableString.Invariant($"set:{pair.Id}:{enrollment}"), "subscriptions"))
-            : ShowStaleButtonAsync(target);
-
-    private Task ChangeFormatAsync(ChatTarget target, PromoGame pair, long enrollment, SubscriptionFormat format) =>
-        store.ChangeFormat(target.Id, pair.Id, enrollment, format)
-            ? ShowSubscriptionsAsync(target, removeOnly: false)
-            : ShowStaleButtonAsync(target);
 
     private Task ShowUnsubscribeConfirmationAsync(ChatTarget target, PromoGame pair, long enrollment, string back) =>
         OwnsSubscription(target, pair, enrollment)
@@ -239,18 +215,11 @@ internal sealed class TelegramUpdateHandler(
     {
         var subscriptions = store.GetSubscriptions(target.Id);
         return games.Count == 1 && subscriptions is [var subscription] && games.TryGetValue(subscription.GameId, out var pair)
-            ? ShowCodesAsync(target, action, pair, "menu") : ShowPairsAsync(target, action);
+            ? ShowCodesAsync(target, action, pair, "menu") : ShowGamesAsync(target, action);
     }
 
     private Task ShowCodesAsync(ChatTarget target, string action, PromoGame pair, string back, int page = 0)
     {
-        var isGenshin = pair.Game == GameId.GenshinImpact;
-        var defaultFormat = isGenshin || pair.Game == GameId.HonkaiStarRail
-            ? SubscriptionFormat.Link : SubscriptionFormat.Text;
-        var format = isGenshin && action == "codes"
-            ? SubscriptionFormat.Link
-            : store.GetSubscriptions(target.Id).FirstOrDefault(subscription => subscription.GameId == pair.Id)?.Format
-                ?? defaultFormat;
         var name = PairLabel(pair);
         var backButton = action == "codes" ? Button("В главное меню", "menu") : Button("Назад", back);
         if (action == "codes")
@@ -262,7 +231,7 @@ internal sealed class TelegramUpdateHandler(
             }
 
             var heading = $"{name} — все коды\nПоследняя успешная проверка {LocalDate(checkedAt)}";
-            return ShowCatalogPageAsync(target, pair, action, backButton, page, TelegramCards.Render(heading, pair, format,
+            return ShowCatalogPageAsync(target, pair, action, backButton, page, TelegramCards.Render(heading, pair,
                 catalog.ActiveCodes, catalog.AlternativeCodesNote));
         }
 
@@ -285,7 +254,7 @@ internal sealed class TelegramUpdateHandler(
             ? messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nПодборка от {TelegramCards.Escape(detected)} утратила актуальность.\n" +
                 $"Последняя успешная проверка {TelegramCards.Escape(checkDate)}", Keyboard([backButton]))
             : ShowCatalogPageAsync(target, pair, action, backButton, page, TelegramCards.Render(
-                $"{name} - состав базы от {detected}\nПоследняя успешная проверка {checkDate}", pair, format, batch.ActiveCodes));
+                $"{name} - состав базы от {detected}\nПоследняя успешная проверка {checkDate}", pair, batch.ActiveCodes));
     }
 
     private Task ShowCatalogPageAsync(
@@ -311,7 +280,7 @@ internal sealed class TelegramUpdateHandler(
     }
 
     private Task ShowWaitingAsync(ChatTarget target, PromoGame pair, InlineKeyboardButton back) =>
-        messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nДанные ещё не получены. Жду первой проверки источника.", Keyboard([back]));
+        messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nДанные ещё не получены. Жду первой проверки игры.", Keyboard([back]));
 
     private Task ShowStaleButtonAsync(ChatTarget target) =>
         messages.MenuAsync(target, "Эта кнопка больше недоступна.", WithBack("menu"));
@@ -339,18 +308,11 @@ internal sealed class TelegramUpdateHandler(
         timeZone.Id;
 
     private static string HourLabel(int hour) => FormattableString.Invariant($"{hour:00}:00");
-    private static string PairLabel(PromoGame pair) => $"{pair.GameName} × {pair.SourceName}";
+    private static string PairLabel(PromoGame pair) => pair.GameName;
     private static string PairName(PromoGame pair) => TelegramCards.Escape(PairLabel(pair));
     private static bool TryReadId(string input, out long value) =>
         long.TryParse(input, NumberStyles.None, CultureInfo.InvariantCulture, out value);
-    private static string FormatLabel(SubscriptionFormat format) => format == SubscriptionFormat.Text ? "текст" : "ссылка";
-    private static string FormatId(SubscriptionFormat format) => format == SubscriptionFormat.Text ? "text" : "link";
-    private static SubscriptionFormat ParseFormat(string format) => format == "text" ? SubscriptionFormat.Text : SubscriptionFormat.Link;
-
     private static string ParentMenu(string[] fields) => fields[^1] == "subscriptions" ? "subscriptions" : "menu";
-
-    private static InlineKeyboardMarkup FormatKeyboard(string prefix, string back) =>
-        WithBack(back, [Button("Текст", $"{prefix}:text"), Button("Ссылка", $"{prefix}:link")]);
 
     private static InlineKeyboardMarkup WithBack(string back, params InlineKeyboardButton[][] rows) =>
         Keyboard([.. rows, [Button("Назад", back)]]);

@@ -30,7 +30,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
             Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8", "zzz-codes.html"), TestContext.Current.CancellationToken);
         var rewardCode = new Game8PageParser().Parse(html, Pair).Codes[0];
         Apply(rewardCode);
-        await Callback($"confirm:{Pair.Id}:text");
+        await Callback($"confirm:{Pair.Id}");
         using var delivery = CreateDeliveryWorker();
         await delivery.RunOneAsync(TestContext.Current.CancellationToken);
 
@@ -38,7 +38,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
         var text = WebUtility.HtmlDecode(Text(welcome));
         Assert.Contains("<code>3BRINGER1202</code>", text);
         Assert.Contains("🌈 Полихромы ×120", text);
-        Assert.DoesNotContain("<a href=", text);
+        Assert.Contains(">Активировать</a>", text);
         Assert.DoesNotContain(rewardCode.Rewards[0].ImageUrl!.AbsoluteUri, text);
         Assert.True(welcome.Payload.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean());
         Assert.Equal(1, api.Count("sendMessage"));
@@ -51,7 +51,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
     {
         var pair = PromoGame.GenshinImpact with
         {
-            Id = "genshin-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/")
+            Id = "genshin-second"
         };
         (string Name, string Label)[] rewards =
         [
@@ -68,12 +68,12 @@ public sealed class TelegramCardsTests : TelegramTestContext
         {
             Rewards = rewards.Select(item => new PromoCodeReward(item.Name, 1000, null)).ToArray()
         };
-        var card = Assert.Single(TelegramCards.Render("Codes", pair, SubscriptionFormat.Text, [code]));
+        var card = Assert.Single(TelegramCards.Render("Codes", pair, [code]));
         var saved = string.Join("\n", rewards.Select(item =>
-            $"{TelegramCards.Escape("🎁")} <a href=\"{pair.SourceUrl}\">{TelegramCards.Escape(item.Name + " ×1,000")}</a>"));
+            $"{TelegramCards.Escape("🎁")} <a href=\"{pair.Game8Url}\">{TelegramCards.Escape(item.Name + " ×1,000")}</a>"));
         foreach (var html in new[] { card, TelegramCards.PrepareSavedHtml(pair, saved) })
         {
-            Assert.DoesNotContain("<a ", html);
+            Assert.DoesNotContain(pair.Game8Url.AbsoluteUri, html);
             var text = WebUtility.HtmlDecode(html);
             Assert.All(rewards, item => Assert.Contains($"{item.Label} ×1,000", text));
         }
@@ -103,10 +103,10 @@ public sealed class TelegramCardsTests : TelegramTestContext
         var saved = $"{link}\n{TelegramCards.Escape("🎁")} <a href=\"https://game8.co/item\">{TelegramCards.Escape(name + " ×50")}</a>";
         Assert.Equal($"{link}\n{label} ×50", WebUtility.HtmlDecode(TelegramCards.PrepareSavedHtml(pair, saved)));
 
-        var other = pair with { Id = "hsr-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/") };
+        var other = pair with { Id = "hsr-second" };
         var code = Code("ALPHA") with { Rewards = [new PromoCodeReward(name, 50, null)] };
-        var card = Assert.Single(TelegramCards.Render("Codes", other, SubscriptionFormat.Link, [code]));
-        Assert.Contains($"{link}\n{label} ×50", WebUtility.HtmlDecode(card));
+        var card = Assert.Single(TelegramCards.Render("Codes", other, [code]));
+        Assert.Contains($">Активировать</a>\n{label} ×50", WebUtility.HtmlDecode(card));
     }
 
     [Fact]
@@ -114,7 +114,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
     {
         var otherSource = PetitPlanet with
         {
-            Id = "planet-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/")
+            Id = "planet-second"
         };
         foreach (var pair in new[] { Pair, PetitPlanet, PromoGame.GenshinImpact, PromoGame.HonkaiStarRail,
             otherSource, otherSource with { GameName = "Переименованная игра" }, otherSource with { GameName = "Other game", Game = GameId.Unknown } })
@@ -125,29 +125,22 @@ public sealed class TelegramCardsTests : TelegramTestContext
             };
             var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
             var fragment = Assert.Single(Assert.Single(draft.Parts));
-            var textCard = Assert.Single(TelegramCards.Render("Codes", pair, SubscriptionFormat.Text, [code]));
-            var linkCard = Assert.Single(TelegramCards.Render("Codes", pair, SubscriptionFormat.Link, [code]));
+            var textCard = Assert.Single(TelegramCards.Render("Codes", pair, [code]));
+            var linkCard = Assert.Single(TelegramCards.Render("Codes", pair, [code]));
 
             foreach (var html in new[] { textCard, fragment.Text, linkCard, fragment.Link })
             {
                 var markup = XElement.Parse($"<root>{html}</root>");
                 var quartz = pair.Game == GameId.PetitPlanet ? "💎 Кварц" : "🎁 Quartz";
                 Assert.Contains($"{quartz} ×3\n🎁 Bonus ×2", markup.Value);
-                if (html == textCard || html == fragment.Text)
-                {
-                    Assert.Empty(markup.Elements("a"));
-                    Assert.Equal("ALPHA", Assert.Single(markup.Elements("code")).Value);
-                }
-                else
-                {
-                    var anchor = Assert.Single(markup.Elements("a"));
-                    Assert.Equal(pair.GetRedemptionUrl(code.Code).AbsoluteUri, anchor.Attribute("href")?.Value);
-                    Assert.Equal(code.Code, anchor.Value);
-                }
+                Assert.Equal("ALPHA", Assert.Single(markup.Elements("code")).Value);
+                var anchor = Assert.Single(markup.Elements("a"));
+                Assert.Equal(pair.GetRedemptionUrl(code.Code).AbsoluteUri, anchor.Attribute("href")?.Value);
+                Assert.Equal("Активировать", anchor.Value);
             }
 
             var legacy = $"<a href=\"{TelegramCards.Escape(pair.GetRedemptionUrl(code.Code).AbsoluteUri)}\">ALPHA</a>\n" +
-                $"{TelegramCards.Escape("🎁 ")}<a href=\"{TelegramCards.Escape(pair.SourceUrl.AbsoluteUri)}\">{TelegramCards.Escape("Bonus ×2")}</a>";
+                $"{TelegramCards.Escape("🎁 ")}<a href=\"{TelegramCards.Escape(pair.Game8Url.AbsoluteUri)}\">{TelegramCards.Escape("Bonus ×2")}</a>";
             var restored = XElement.Parse($"<root>{TelegramCards.PrepareSavedHtml(pair, legacy)}</root>");
             Assert.Contains("🎁 Bonus ×2", restored.Value);
             Assert.Equal(pair.GetRedemptionUrl(code.Code).AbsoluteUri, Assert.Single(restored.Elements("a")).Attribute("href")?.Value);
@@ -158,7 +151,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
     public async Task SavedZzzDeliveryLocalizesRewardsAndKeepsOnlyTheRedemptionLink()
     {
         Apply(Code("ALPHA"));
-        store.Subscribe(Owner, Pair.Id, SubscriptionFormat.Link);
+        store.Subscribe(Owner, Pair.Id);
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
         var redemptionUrl = Pair.GetRedemptionUrl("ALPHA").AbsoluteUri;
         var html = $"<a href=\"{WebUtility.HtmlEncode(redemptionUrl)}\">ALPHA</a>\n" +
@@ -186,11 +179,11 @@ public sealed class TelegramCardsTests : TelegramTestContext
         var reward = new PromoCodeReward("Energy & Power", 2, null);
         var code = Code("ALPHA") with { Rewards = [reward] };
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, new PromoCodeSnapshot([code], null)));
-        var card = Assert.Single(TelegramCards.Render("Codes", PetitPlanet, SubscriptionFormat.Link, [code]));
+        var card = Assert.Single(TelegramCards.Render("Codes", PetitPlanet, [code]));
         Assert.DoesNotContain(href, card);
         Assert.Contains("Energy &amp; Power", card);
 
-        store.Subscribe(Owner, PetitPlanet.Id, SubscriptionFormat.Link);
+        store.Subscribe(Owner, PetitPlanet.Id);
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
         var legacyHtml = $"<a href=\"{PetitPlanet.GetRedemptionUrl(code.Code)}\">ALPHA</a> <a href=\"{href}\">Energy &amp; Power ×2</a>";
         store.PlanDelivery([job], (_, items) => new DeliveryDraft("Welcome",
@@ -212,7 +205,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
             Rewards = [new PromoCodeReward("Polychrome", 120, new Uri("https://img.game8.co/icon.png"))]
         };
 
-        var cards = TelegramCards.Render("Коды", Pair, SubscriptionFormat.Text, [code]);
+        var cards = TelegramCards.Render("Коды", Pair, [code]);
 
         Assert.True(cards.Count > 1);
         Assert.All(cards, card =>
@@ -238,7 +231,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
         {
             Rewards = [new PromoCodeReward($"Награда {index}", 1, null)]
         }).ToArray();
-        var cards = TelegramCards.Render("Коды", pair, SubscriptionFormat.Link, codes);
+        var cards = TelegramCards.Render("Коды", pair, codes);
         var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes,
             codes.Select(code => new DeliveryItem(new DeliveryCode(code.Key, 1), code)).ToArray());
         var linkedParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Link))).ToArray();
@@ -249,7 +242,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
         Assert.True(draft.Parts.Length > 1);
         Assert.Equal(expectedLinks, Links(cards));
         Assert.Equal(expectedLinks, Links(linkedParts));
-        Assert.Empty(Links(textParts));
+        Assert.Equal(expectedLinks, Links(textParts));
         foreach (var parts in new[] { cards, linkedParts, textParts })
         {
             var displayedText = string.Join("\n", parts.Select(part => XElement.Parse($"<root>{part}</root>").Value));
@@ -259,7 +252,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
             html => Assert.InRange(Encoding.UTF8.GetByteCount(html), 1, TelegramCards.HtmlByteLimit));
 
         var oversized = pair with { RedemptionUrlTemplate = $"https://example.test/redeem?token={new string('a', 3000)}&code={{code}}" };
-        var fallback = Assert.Single(TelegramCards.Render("Коды", oversized, SubscriptionFormat.Link, [codes[0]]));
+        var fallback = Assert.Single(TelegramCards.Render("Коды", oversized, [codes[0]]));
         Assert.Contains($"<code>{codes[0].Code}</code>", fallback);
         Assert.DoesNotContain("<a ", fallback);
 

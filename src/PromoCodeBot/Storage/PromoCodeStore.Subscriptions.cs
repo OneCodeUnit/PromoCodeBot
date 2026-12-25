@@ -4,12 +4,6 @@ using PromoCodeBot.Scheduling;
 
 namespace PromoCodeBot.Storage;
 
-public enum SubscriptionFormat
-{
-    Text,
-    Link
-}
-
 public enum SubscriptionCatalogStatus
 {
     WaitingForFirstCheck,
@@ -23,7 +17,7 @@ public enum DeliveryKind
     NewCodes
 }
 
-public sealed record Subscription(long Id, long ChatId, string GameId, SubscriptionFormat Format);
+public sealed record Subscription(long Id, long ChatId, string GameId);
 public sealed record SubscriptionResult(Subscription Subscription, bool Created, SubscriptionCatalogStatus CatalogStatus);
 public sealed record DeliveryCode(string Key, long AppearanceId);
 public sealed record PendingDelivery(
@@ -33,15 +27,15 @@ public sealed record HourlyDeliveryGroup(Subscription Subscription, IReadOnlyLis
 public sealed partial class PromoCodeStore
 {
     /// <summary>Создаёт подписку и ставит приветственную отправку в очередь в рамках одной транзакции.</summary>
-    public SubscriptionResult Subscribe(long chatId, string gameId, SubscriptionFormat format)
+    public SubscriptionResult Subscribe(long chatId, string gameId)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         using var insert = transaction.Command(
             """
-            INSERT INTO subscriptions (chat_id, game_id, format) VALUES ($chat, $pair, $format)
+            INSERT INTO subscriptions (chat_id, game_id) VALUES ($chat, $pair)
             ON CONFLICT (chat_id, game_id) DO NOTHING;
-            """, ("$chat", chatId), ("$pair", gameId), ("$format", StoreFormat(format)));
+            """, ("$chat", chatId), ("$pair", gameId));
         var created = insert.ExecuteNonQuery() == 1;
         var subscription = ReadSubscriptions(transaction, chatId, gameId).Single();
 
@@ -66,25 +60,12 @@ public sealed partial class PromoCodeStore
         return new SubscriptionResult(subscription, created, status);
     }
 
-    /// <summary>Возвращает все подписки чата, включая выбранный формат получения кодов.</summary>
+    /// <summary>Возвращает все подписки чата.</summary>
     public IReadOnlyList<Subscription> GetSubscriptions(long chatId)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
         return ReadSubscriptions(transaction, chatId);
-    }
-
-    /// <summary>Меняет формат конкретной подписки только при совпадении чата, пары и её идентификатора.</summary>
-    public bool ChangeFormat(long chatId, string gameId, long subscriptionId, SubscriptionFormat format)
-    {
-        using var connection = database.Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
-        using var command = transaction.Command(
-            "UPDATE subscriptions SET format = $format WHERE chat_id = $chat AND game_id = $pair AND id = $id;",
-            ("$format", StoreFormat(format)), ("$chat", chatId), ("$pair", gameId), ("$id", subscriptionId));
-        var changed = command.ExecuteNonQuery() == 1;
-        transaction.Commit();
-        return changed;
     }
 
     /// <summary>Удаляет указанную подписку; связанные задания доставки удаляются ограничениями базы данных.</summary>
@@ -176,7 +157,7 @@ public sealed partial class PromoCodeStore
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = transaction.Command(
             $"""
-            SELECT s.id, s.chat_id, s.game_id, s.format, q.id, q.kind, q.batch_id, q.part_number, q.codes
+            SELECT s.id, s.chat_id, s.game_id, q.id, q.kind, q.batch_id, q.part_number, q.codes
             FROM delivery_queue q JOIN subscriptions s ON s.id = q.subscription_id
             WHERE q.state = 'pending' AND {lane} AND {due} <= $through {page}
                 AND NOT EXISTS (SELECT 1 FROM delivery_plan_jobs j WHERE j.job_id = q.id)
@@ -190,10 +171,10 @@ public sealed partial class PromoCodeStore
         var deliveries = new List<PendingDelivery>();
         while (reader.Read())
         {
-            var kind = reader.GetString(5) == "welcome" ? DeliveryKind.Welcome : DeliveryKind.NewCodes;
-            deliveries.Add(new PendingDelivery(reader.GetInt64(4), ReadSubscription(reader), kind,
-                reader.IsDBNull(6) ? null : reader.GetInt64(6), reader.GetInt32(7),
-                JsonSerializer.Deserialize<DeliveryCode[]>(reader.GetString(8), StoredJson)!));
+            var kind = reader.GetString(4) == "welcome" ? DeliveryKind.Welcome : DeliveryKind.NewCodes;
+            deliveries.Add(new PendingDelivery(reader.GetInt64(3), ReadSubscription(reader), kind,
+                reader.IsDBNull(5) ? null : reader.GetInt64(5), reader.GetInt32(6),
+                JsonSerializer.Deserialize<DeliveryCode[]>(reader.GetString(7), StoredJson)!));
         }
 
         return deliveries;
@@ -203,7 +184,7 @@ public sealed partial class PromoCodeStore
     {
         using var command = transaction.Command(
             """
-            SELECT id, chat_id, game_id, format FROM subscriptions
+            SELECT id, chat_id, game_id FROM subscriptions
             WHERE chat_id = $chat AND ($pair IS NULL OR game_id = $pair) ORDER BY game_id;
             """, ("$chat", chatId), ("$pair", gameId));
         using var reader = command.ExecuteReader();
@@ -217,15 +198,7 @@ public sealed partial class PromoCodeStore
     }
 
     private static Subscription ReadSubscription(SqliteDataReader reader) =>
-        new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2),
-            reader.GetString(3) == "text" ? SubscriptionFormat.Text : SubscriptionFormat.Link);
-
-    private static string StoreFormat(SubscriptionFormat format) => format switch
-    {
-        SubscriptionFormat.Text => "text",
-        SubscriptionFormat.Link => "link",
-        _ => throw new ArgumentOutOfRangeException(nameof(format))
-    };
+        new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2));
 
     private static void EnqueueWelcome(
         SqliteTransaction transaction, Subscription subscription, DateTimeOffset now, DeliveryCode[] codes)

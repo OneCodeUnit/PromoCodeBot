@@ -26,6 +26,16 @@ internal static partial class TelegramCards
             var href = WebUtility.HtmlDecode(match.Groups[1].Value);
             var label = match.Groups[2].Value;
             var code = WebUtility.HtmlDecode(label);
+            if (label == "Активировать")
+            {
+                var prefix = html[..match.Index];
+                var start = prefix.LastIndexOf("<code>", StringComparison.Ordinal);
+                if (start < 0 || !prefix.EndsWith("</code> &#183; ", StringComparison.Ordinal))
+                {
+                    return label;
+                }
+                code = prefix[(start + 6)..^"</code> &#183; ".Length];
+            }
             if (code.Length == 0 || !code.All(char.IsAsciiLetterOrDigit) || RedemptionLink(pair, code) is not { } link)
             {
                 return label;

@@ -95,7 +95,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var zzzHtml = await ReadFixture(timeout.Token);
         var planetHtml = await ReadFixture(timeout.Token, "petit-planet-codes.html");
-        var handler = new RoutingHandler(url => Reply(HttpStatusCode.OK, url == Pair.SourceUrl ? zzzHtml : planetHtml));
+        var handler = new RoutingHandler(url => Reply(HttpStatusCode.OK, url == Pair.Game8Url ? zzzHtml : planetHtml));
         using var client = new HttpClient(handler);
         var database = new SqliteDatabase(path, DatabaseKey);
         database.Initialize(Moscow, Pair, PetitPlanet);
@@ -112,14 +112,14 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         {
             var betweenGames = await timerClock.Timers.Reader.ReadAsync(timeout.Token);
             Assert.Equal(TimeSpan.FromSeconds(1), betweenGames.DueAfter);
-            Assert.Equal([Pair.SourceUrl], handler.Requests);
+            Assert.Equal([Pair.Game8Url], handler.Requests);
             Assert.Null(storage.GetLatestCheck(PetitPlanet.Id));
             timerClock.Now += betweenGames.DueAfter;
             betweenGames.Fire();
 
             var firstWait = await timerClock.Timers.Reader.ReadAsync(timeout.Token);
             Assert.Equal(Utc(8, 6) - timerClock.Now, firstWait.DueAfter);
-            Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl], handler.Requests);
+            Assert.Equal([Pair.Game8Url, PetitPlanet.Game8Url], handler.Requests);
 
             timerClock.Now = Utc(8, 6).AddMinutes(-1);
             firstWait.Fire();
@@ -131,7 +131,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
             beforeDeadline.Fire();
             var secondWait = await timerClock.Timers.Reader.ReadAsync(timeout.Token);
             Assert.Equal(TimeSpan.FromMinutes(30), secondWait.DueAfter);
-            Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl, Pair.SourceUrl], handler.Requests);
+            Assert.Equal([Pair.Game8Url, PetitPlanet.Game8Url, Pair.Game8Url], handler.Requests);
             Assert.Equal(new DateOnly(2026, 12, 8), storage.GetLatestCheck(Pair.Id)?.Date);
             Assert.Equal(new DateOnly(2026, 12, 7), storage.GetLatestCheck(PetitPlanet.Id)?.Date);
         }
@@ -150,25 +150,23 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         var otherPair = Pair with
         {
             Id = "zzz-source2",
-            SourceId = "source2",
-            SourceName = "Second source",
-            SourceUrl = new Uri("https://source.example/zzz")
+            Pages = [new("source2", "Second source", new("https://source.example/zzz"))]
         };
         var storage = OpenStore(Pair, otherPair);
         var token = TestContext.Current.CancellationToken;
         var html = await ReadFixture(token);
-        var game8 = new RoutingHandler(url => url == Pair.SourceUrl
+        var game8 = new RoutingHandler(url => url == Pair.Game8Url
             ? Reply(HttpStatusCode.OK, html)
             : throw new InvalidOperationException($"Unexpected Game8 request to {url}."));
         using var client = new HttpClient(game8);
-        var otherSource = new StubSource(otherPair.SourceId);
+        var otherSource = new StubSource(otherPair.Pages[0].SourceId);
         var check = new ScheduledPromoCodeCheck([new Game8Source(new Game8PageClient(client), new Game8PageParser()), otherSource],
             storage, Schedule, clock, NullLogger<ScheduledPromoCodeCheck>.Instance);
         using var worker = new Worker(check, [Pair, otherPair], clock);
 
         var retryAt = await worker.RunDueChecksAsync(token);
         Assert.Equal(clock.Now.AddHours(1), retryAt);
-        Assert.Equal(Pair.SourceUrl, Assert.Single(game8.Requests));
+        Assert.Equal(Pair.Game8Url, Assert.Single(game8.Requests));
         Assert.Equal(otherPair, Assert.Single(otherSource.Requests));
         Assert.Equal(CheckResult.Succeeded, storage.GetLatestCheck(Pair.Id)?.Result);
         Assert.Equal(CheckResult.Retry, storage.GetLatestCheck(otherPair.Id)?.Result);
@@ -197,16 +195,16 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         var failing = petitPlanetFails ? PetitPlanet : Pair;
         var succeeding = petitPlanetFails ? Pair : PetitPlanet;
         var fail = true;
-        var handler = new RoutingHandler(url => fail && url == failing.SourceUrl
+        var handler = new RoutingHandler(url => fail && url == failing.Game8Url
             ? Reply(HttpStatusCode.OK, "<html>Damaged article</html>")
-            : Reply(HttpStatusCode.OK, url == PetitPlanet.SourceUrl ? planetHtml : zzzHtml));
+            : Reply(HttpStatusCode.OK, url == PetitPlanet.Game8Url ? planetHtml : zzzHtml));
         using var client = new HttpClient(handler);
         var schedule = ReadPersistedSchedule();
         using var worker = CreateGame8Worker(client, storage, schedule);
 
         var retryAt = clock.Now.AddHours(1);
         Assert.Equal(retryAt, await worker.RunDueChecksAsync(token));
-        Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl], handler.Requests);
+        Assert.Equal([Pair.Game8Url, PetitPlanet.Game8Url], handler.Requests);
         Assert.Equal(CheckResult.Succeeded, storage.GetLatestCheck(succeeding.Id)?.Result);
         Assert.Equal(CheckResult.Retry, storage.GetLatestCheck(failing.Id)?.Result);
         Assert.NotEmpty(storage.GetCatalog(succeeding.Id).ActiveCodes);
@@ -222,7 +220,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
 
         clock.Now = retryAt;
         var wakeAt = await restarted.RunDueChecksAsync(token);
-        Assert.Equal([Pair.SourceUrl, PetitPlanet.SourceUrl, failing.SourceUrl], handler.Requests);
+        Assert.Equal([Pair.Game8Url, PetitPlanet.Game8Url, failing.Game8Url], handler.Requests);
         Assert.Equal(2, reopenedStore.GetLatestCheck(failing.Id)?.Attempt);
         Assert.Equal(CheckResult.Succeeded, reopenedStore.GetLatestCheck(failing.Id)?.Result);
         Assert.Equal(1, reopenedStore.GetLatestCheck(succeeding.Id)?.Attempt);
@@ -249,7 +247,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
 
         var due = await worker.RunDueChecksAsync(token);
 
-        Assert.Equal(PetitPlanet.SourceUrl, Assert.Single(handler.Requests));
+        Assert.Equal(PetitPlanet.Game8Url, Assert.Single(handler.Requests));
         Assert.Equal(previousCheck, reopened.GetLatestCheck(Pair.Id));
         Assert.Equal(previousDue, schedule.Next(Pair.Id, reopened.GetLatestCheck(Pair.Id), clock.Now).DueAt);
         var planetCheck = Assert.IsType<CheckCycle>(reopened.GetLatestCheck(PetitPlanet.Id));
@@ -479,7 +477,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
         using var client = new HttpClient(handler);
         var check = CreateCheck(client, store);
-        store.Subscribe(123, Pair.Id, SubscriptionFormat.Text);
+        store.Subscribe(123, Pair.Id);
         Assert.Equal(Utc(8, 6), await check.RunIfDueAsync(Pair, token));
         var firstSuccess = store.GetCatalog(Pair.Id).LastSuccessfulAt;
         var firstBatch = store.GetLatestBatch(Pair.Id)?.Id;
@@ -545,7 +543,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         var handler = new StubHandler(() => Reply(HttpStatusCode.OK, html));
         using var client = new HttpClient(handler);
         var storage = OpenStore(Pair, PetitPlanet);
-        storage.Subscribe(123, PetitPlanet.Id, SubscriptionFormat.Link);
+        storage.Subscribe(123, PetitPlanet.Id);
         var check = CreateCheck(client, storage);
         clock.Now = await check.RunIfDueAsync(PetitPlanet, token);
         var previous = storage.GetCatalog(PetitPlanet.Id);

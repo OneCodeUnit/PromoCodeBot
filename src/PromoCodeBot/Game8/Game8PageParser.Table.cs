@@ -88,8 +88,8 @@ public sealed partial class Game8PageParser
         }
 
         var rewards = rewardBlocks.Select(reward => petitPlanet
-            ? ReadPetitPlanetReward(reward, pair.SourceUrl)
-            : ReadReward(reward, pair.SourceUrl)).ToArray();
+            ? ReadPetitPlanetReward(reward, pair.Game8Url)
+            : ReadReward(reward, pair.Game8Url)).ToArray();
         if (rewards.Length == 0)
         {
             throw new InvalidDataException($"Expected at least one reward for {code}.");

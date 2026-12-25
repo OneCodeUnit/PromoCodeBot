@@ -48,3 +48,4 @@ UPDATE checks SET next_attempt_utc = finished_utc
 WHERE result = 'retry' AND retry_after_utc = next_attempt_utc;
 ALTER TABLE checks DROP COLUMN retry_after_utc;
 ALTER TABLE checks DROP COLUMN fallback_retry_after_utc;
+ALTER TABLE subscriptions DROP COLUMN format;

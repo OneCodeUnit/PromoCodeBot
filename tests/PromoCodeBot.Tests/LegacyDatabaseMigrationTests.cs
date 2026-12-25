@@ -93,7 +93,6 @@ public sealed class LegacyDatabaseMigrationTests : IDisposable
         Assert.Equal(DeliveryKind.Welcome, welcome.Kind);
         Assert.Equal(202L, welcome.Subscription.ChatId);
         Assert.Equal(Planet.Id, welcome.Subscription.GameId);
-        Assert.Equal(SubscriptionFormat.Link, welcome.Subscription.Format);
         Assert.Equal("SAME", Assert.Single(welcome.Codes).Key);
     }
 

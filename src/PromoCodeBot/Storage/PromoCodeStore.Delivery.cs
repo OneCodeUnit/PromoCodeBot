@@ -220,7 +220,7 @@ public sealed partial class PromoCodeStore
         var now = timeProvider.GetUtcNow();
         using var command = transaction.Command(
             """
-            SELECT s.id, s.chat_id, s.game_id, s.format, content.body, p.next_part, p.failures
+            SELECT s.id, s.chat_id, s.game_id, content.body, p.next_part, p.failures
             FROM delivery_plans p JOIN subscriptions s ON s.id = p.subscription_id
             LEFT JOIN delivery_chat_state d ON d.chat_id = s.chat_id
             JOIN delivery_payloads content ON content.id = p.payload_id
@@ -234,13 +234,13 @@ public sealed partial class PromoCodeStore
         }
 
         var subscription = ReadSubscription(reader);
-        var draft = JsonSerializer.Deserialize<DeliveryDraft>(reader.GetString(4), StoredJson)!;
-        var index = reader.GetInt32(5);
-        var failures = reader.GetInt32(6);
+        var draft = JsonSerializer.Deserialize<DeliveryDraft>(reader.GetString(3), StoredJson)!;
+        var index = reader.GetInt32(4);
+        var failures = reader.GetInt32(5);
         reader.Close();
         var current = ReadActiveDeliverableCodes(transaction, subscription.GameId, now);
         var fragments = draft.Parts[index].Where(fragment => current.ContainsKey(fragment.Identity))
-            .Select(fragment => subscription.Format == SubscriptionFormat.Link ? fragment.Link : fragment.Text).ToArray();
+            .Select(fragment => fragment.Text).ToArray();
         var html = fragments.Length > 0 ? draft.Heading + "\n\n" + string.Join("\n\n", fragments) : null;
         return new DeliveryPart(planId, subscription, index, draft.Parts.Length, failures, html);
     }

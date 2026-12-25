@@ -35,18 +35,18 @@ public sealed class Game8PageClientTests
         var first = client.GetHtmlAsync(Pair, stop.Token);
         var second = client.GetHtmlAsync(PromoGame.PetitPlanet, stop.Token);
         clock.Now = clock.Now.AddSeconds(3);
-        Assert.Equal([Pair.SourceUrl], handler.Requests);
+        Assert.Equal([Pair.Game8Url], handler.Requests);
         Assert.False(clock.Timers.Reader.TryRead(out _));
 
         handler.FirstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         await Assert.ThrowsAsync<SourceHttpException>(() => first);
         var pause = await clock.Timers.Reader.ReadAsync(stop.Token);
         Assert.Equal(TimeSpan.FromSeconds(1), pause.DueAfter);
-        Assert.Equal([Pair.SourceUrl], handler.Requests);
+        Assert.Equal([Pair.Game8Url], handler.Requests);
         clock.Now += pause.DueAfter;
         pause.Fire();
         Assert.Equal("ok", await second.WaitAsync(stop.Token));
-        Assert.Equal([Pair.SourceUrl, PromoGame.PetitPlanet.SourceUrl], handler.Requests);
+        Assert.Equal([Pair.Game8Url, PromoGame.PetitPlanet.Game8Url], handler.Requests);
     }
 
     [Fact]
@@ -71,7 +71,7 @@ public sealed class Game8PageClientTests
 
         clock.Now += pause.DueAfter;
         Assert.Equal("ok", await client.GetHtmlAsync(PromoGame.GenshinImpact, stop.Token));
-        Assert.Equal([Pair.SourceUrl, PromoGame.GenshinImpact.SourceUrl], handler.Requests);
+        Assert.Equal([Pair.Game8Url, PromoGame.GenshinImpact.Game8Url], handler.Requests);
         Assert.False(clock.Timers.Reader.TryRead(out _));
     }
 
@@ -126,7 +126,7 @@ public sealed class Game8PageClientTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal(HttpMethod.Get, request.Method);
-            Assert.Equal(Pair.SourceUrl, request.RequestUri);
+            Assert.Equal(Pair.Game8Url, request.RequestUri);
             return Task.FromResult(response);
         }
     }
