@@ -15,6 +15,22 @@ public sealed class Game8PageParserTests
     private readonly Game8PageParser parser = new();
 
     [Fact]
+    public void ActiveCardDoesNotInheritAnExpiryNoticeFromAnotherSite()
+    {
+        const string expiredNote = "<p class='a-paragraph'><b>OLDSTREAM</b> has expired.</p>";
+        var game8 = parser.Parse(Page(streamRows: Row("OLDSTREAM"), streamNotes: expiredNote), Zzz);
+        var page = Zzz.Pages.Single(item => item.SourceId == "prydwen");
+        var prydwen = CardSource.Parse(CardSourceTests.Prydwen(page.SourceUrl.AbsoluteUri, "OLDSTREAM"), page);
+        var now = new DateTimeOffset(2026, 12, 7, 0, 0, 0, TimeSpan.Zero);
+
+        var snapshot = CatalogMerge.Combine([("game8", game8), ("prydwen", prydwen)], now);
+        var active = Assert.Single(snapshot.Codes, code => code.Key == "OLDSTREAM" && code.IsActiveAt(now));
+        var html = Assert.Single(Telegram.TelegramCards.Render("Коды", Zzz, [active]));
+        Assert.Contains("code=OLDSTREAM", html);
+        Assert.DoesNotContain("has expired", html);
+    }
+
+    [Fact]
     public async Task GenshinReadsActiveCodesAndAppliesTheSharedSpecialProgramDeadline()
     {
         var snapshot = parser.Parse(await ReadFixture("genshin-impact-codes.html"), PromoGame.GenshinImpact);

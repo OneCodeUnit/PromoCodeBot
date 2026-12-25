@@ -27,7 +27,8 @@ internal static class CatalogMerge
                 ExpiresAt = group.Min(item => item.ExpiresAt),
                 Region = ordered.Select(item => item.Region).FirstOrDefault(value => value != null),
                 SourceDateAdded = ordered.Select(item => item.SourceDateAdded).FirstOrDefault(value => value != null),
-                Note = ordered.Select(item => item.Note).FirstOrDefault(value => value != null),
+                Note = ordered.FirstOrDefault(item => item.Note is not null &&
+                    item.IsActiveAt(now) == best.IsActiveAt(now))?.Note,
                 Sections = ordered.Where(item => !item.DeclaredExpired)
                     .Aggregate(best.Sections, (sections, item) => sections | item.Sections)
             });
