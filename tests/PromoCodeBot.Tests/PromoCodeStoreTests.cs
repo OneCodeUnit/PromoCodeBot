@@ -31,6 +31,24 @@ public sealed class PromoCodeStoreTests : IDisposable
         store = new PromoCodeStore(database, clock, Moscow);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MergeIsIndependentOfArrivalOrder(bool reverse)
+    {
+        var sites = new[]
+        {
+            ("game8", Snapshot(Code("ALPHA"), Code("BETA")) with { ArchivedKeys = ["GAMMA", "OLD"] }),
+            ("prydwen", Snapshot(Code("beta"), Code("GAMMA")))
+        };
+        var merged = CatalogMerge.Combine(reverse ? sites.Reverse() : sites, clock.Now);
+        Assert.Equal(["ALPHA", "BETA", "GAMMA"], merged.Codes.Where(c => c.IsActiveAt(clock.Now)).Select(c => c.Key));
+        var beta = Assert.Single(merged.Codes, c => c.Key == "BETA");
+        Assert.Equal(["game8", "prydwen"], beta.Sources);
+        Assert.Equal(120, Assert.Single(beta.Rewards).Quantity);
+        Assert.True(Assert.Single(merged.Codes, c => c.Key == "OLD").DeclaredExpired);
+    }
+
     [Fact]
     public void DatabaseRequiresTheCorrectKeyAndHasNoPlaintextSqliteHeader()
     {

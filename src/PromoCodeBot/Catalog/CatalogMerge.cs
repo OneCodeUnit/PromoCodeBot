@@ -1,0 +1,51 @@
+namespace PromoCodeBot.Catalog;
+
+internal static class CatalogMerge
+{
+    // Учитываем и архивы сайтов, даже если код ранее не встречался в активном списке.
+    internal static PromoCodeSnapshot Combine(IEnumerable<(string Site, PromoCodeSnapshot Snapshot)> results,
+        DateTimeOffset now, Action? conflict = null)
+    {
+        var pages = results.OrderBy(item => item.Site, StringComparer.Ordinal).ToArray();
+        var rows = pages.SelectMany(page => page.Snapshot.Codes.Concat(page.Snapshot.ArchivedKeys.Select(key =>
+            new PromoCode(key, key.ToUpperInvariant(), null, [], PromoCodeSection.Active, null, null, true)))
+            .Select(code => code with { Sources = [page.Site] }));
+        var codes = new List<PromoCode>();
+        foreach (var group in rows.GroupBy(item => item.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var ordered = group.OrderByDescending(item => item.IsActiveAt(now))
+                .ThenByDescending(item => item.Rewards.Count).ToArray();
+            var best = ordered[0];
+            if (best.IsActiveAt(now) && ordered.Any(item => !item.IsActiveAt(now)))
+            {
+                conflict?.Invoke();
+            }
+
+            codes.Add(best with
+            {
+                Sources = Sites(group.SelectMany(item => item.Sources)),
+                ExpiresAt = group.Min(item => item.ExpiresAt),
+                Region = ordered.Select(item => item.Region).FirstOrDefault(value => value != null),
+                SourceDateAdded = ordered.Select(item => item.SourceDateAdded).FirstOrDefault(value => value != null),
+                Note = ordered.Select(item => item.Note).FirstOrDefault(value => value != null),
+                Sections = ordered.Where(item => !item.DeclaredExpired)
+                    .Aggregate(best.Sections, (sections, item) => sections | item.Sections)
+            });
+        }
+
+        return new(codes, pages.Select(page => page.Snapshot.AlternativeCodesNote).FirstOrDefault(note => note != null));
+    }
+
+    internal static string[] Sites(IEnumerable<string> sites) =>
+        sites.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
+    internal static PromoCode Update(PromoCode old, PromoCode fresh) => fresh with
+    {
+        Code = old.Code,
+        Region = fresh.Region ?? old.Region,
+        Note = fresh.Note ?? old.Note,
+        SourceDateAdded = fresh.SourceDateAdded ?? old.SourceDateAdded,
+        ExpiresAt = old.ExpiresAt < fresh.ExpiresAt ? old.ExpiresAt : fresh.ExpiresAt ?? old.ExpiresAt,
+        Sources = Sites(old.Sources.Concat(fresh.Sources))
+    };
+}

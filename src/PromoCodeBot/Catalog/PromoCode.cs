@@ -17,6 +17,8 @@ public sealed record PromoCode(
     DateTimeOffset? ExpiresAt,
     bool DeclaredExpired)
 {
+    public string[] Sources { get; init; } = [];
+
     /// <summary>Дата добавления по данным источника в формате MM-dd, без года.</summary>
     public string? SourceDateAdded { get; init; }
 
