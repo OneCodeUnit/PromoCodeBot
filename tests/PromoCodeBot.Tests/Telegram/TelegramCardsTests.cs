@@ -49,7 +49,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
     [Fact]
     public void GenshinRewardsUseTheSameLabelsInAnotherSourceAndSavedCards()
     {
-        var pair = PromoCodePair.GenshinImpactGame8 with
+        var pair = PromoGame.GenshinImpact with
         {
             Id = "genshin-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/")
         };
@@ -84,7 +84,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
     {
         const string saved = "<a href=\"https://genshin.hoyoverse.com/en/gift?code=ALPHA\">ALPHA</a>";
         Assert.Equal("<a href=\"https://genshin.hoyoverse.com/ru/gift?code=ALPHA\">ALPHA</a>",
-            TelegramCards.PrepareSavedHtml(PromoCodePair.GenshinImpactGame8, saved));
+            TelegramCards.PrepareSavedHtml(PromoGame.GenshinImpact, saved));
     }
 
     [Theory]
@@ -98,7 +98,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
     [InlineData("Bottled Soda", "🎁 Bottled Soda")]
     public void StarRailRewardsAreLocalizedAcrossSourcesAndKeepOnlyTheRedemptionLink(string name, string label)
     {
-        var pair = PromoCodePair.HonkaiStarRailGame8;
+        var pair = PromoGame.HonkaiStarRail;
         var link = $"<a href=\"{pair.GetRedemptionUrl("ALPHA")}\">ALPHA</a>";
         var saved = $"{link}\n{TelegramCards.Escape("🎁")} <a href=\"https://game8.co/item\">{TelegramCards.Escape(name + " ×50")}</a>";
         Assert.Equal($"{link}\n{label} ×50", WebUtility.HtmlDecode(TelegramCards.PrepareSavedHtml(pair, saved)));
@@ -116,7 +116,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
         {
             Id = "planet-second", SourceId = "second", SourceName = "Second", SourceUrl = new Uri("https://example.org/")
         };
-        foreach (var pair in new[] { Pair, PetitPlanet, PromoCodePair.GenshinImpactGame8, PromoCodePair.HonkaiStarRailGame8,
+        foreach (var pair in new[] { Pair, PetitPlanet, PromoGame.GenshinImpact, PromoGame.HonkaiStarRail,
             otherSource, otherSource with { GameName = "Переименованная игра" }, otherSource with { GameName = "Other game", Game = GameId.Unknown } })
         {
             var code = Code("ALPHA") with

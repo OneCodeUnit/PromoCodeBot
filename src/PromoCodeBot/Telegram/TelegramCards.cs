@@ -15,7 +15,7 @@ internal static partial class TelegramCards
     private const int LinkByteLimit = 2048;
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
     /// <summary>Формирует HTML-карточки каталога и разбивает их по ограничению Telegram на длину сообщения.</summary>
-    public static IReadOnlyList<string> Render(string heading, PromoCodePair pair, SubscriptionFormat format,
+    public static IReadOnlyList<string> Render(string heading, PromoGame pair, SubscriptionFormat format,
         IReadOnlyList<PromoCode> active, string? note = null)
     {
         var blocks = new List<IReadOnlyList<Part[]>> { new Part[][] { [new(heading, "b")] } };
@@ -85,7 +85,7 @@ internal static partial class TelegramCards
 
     public static string Escape(string value) => WebUtility.HtmlEncode(value);
 
-    public static DeliveryDraft Plan(PromoCodePair pair, DeliveryKind kind, IReadOnlyList<DeliveryItem> items)
+    public static DeliveryDraft Plan(PromoGame pair, DeliveryKind kind, IReadOnlyList<DeliveryItem> items)
     {
         // План хранит обе версии каждого фрагмента, чтобы формат подписки можно было применить при отправке.
         var title = $"{pair.GameName} × {pair.SourceName} — {(kind == DeliveryKind.Welcome ? "действующие коды" : "новые коды")}";
@@ -155,7 +155,7 @@ internal static partial class TelegramCards
         }
     }
 
-    private static List<Part[]> CodeBlock(PromoCodePair pair, SubscriptionFormat format, PromoCode code)
+    private static List<Part[]> CodeBlock(PromoGame pair, SubscriptionFormat format, PromoCode code)
     {
         var codePart = format == SubscriptionFormat.Link && RedemptionLink(pair, code.Code) is { } link
             ? new Part(code.Code, Link: link)
@@ -182,7 +182,7 @@ internal static partial class TelegramCards
         return result;
     }
 
-    private static Uri? RedemptionLink(PromoCodePair pair, string code)
+    private static Uri? RedemptionLink(PromoGame pair, string code)
     {
         var url = code.Length <= LinkByteLimit ? pair.GetRedemptionUrl(code) : null;
         return url is not null && FitsLink(url) ? url : null;

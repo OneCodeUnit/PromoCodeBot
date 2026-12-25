@@ -19,7 +19,7 @@ internal static partial class TelegramCards
         RegexOptions.Multiline | RegexOptions.NonBacktracking);
 
     /// <summary>Применяет правила отображения к сохранённым частям рассылки.</summary>
-    public static string PrepareSavedHtml(PromoCodePair pair, string html)
+    public static string PrepareSavedHtml(PromoGame pair, string html)
     {
         var filtered = SavedAnchor.Replace(html, match =>
         {
@@ -32,7 +32,7 @@ internal static partial class TelegramCards
             }
 
             // Старые рассылки Genshin содержат английский адрес активации.
-            if (pair.Id == PromoCodePair.GenshinImpactGame8.Id && href == $"https://genshin.hoyoverse.com/en/gift?code={code}")
+            if (pair.Game == GameId.GenshinImpact && href == $"https://genshin.hoyoverse.com/en/gift?code={code}")
             {
                 return $"<a href=\"{Escape(link.AbsoluteUri)}\">{label}</a>";
             }

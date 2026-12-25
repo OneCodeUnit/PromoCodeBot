@@ -12,7 +12,7 @@ public sealed class Game8PageClient(HttpClient httpClient, TimeProvider? timePro
     private long? lastFinished;
 
     /// <summary>Загружает страницы всех игр по очереди с паузой после каждого запроса к Game8.</summary>
-    public async Task<string> GetHtmlAsync(PromoCodePair pair, CancellationToken cancellationToken)
+    public async Task<string> GetHtmlAsync(PromoGame pair, CancellationToken cancellationToken)
     {
         await requestGate.WaitAsync(cancellationToken);
         try
@@ -44,7 +44,7 @@ public sealed class Game8PageClient(HttpClient httpClient, TimeProvider? timePro
     }
 
     // Время ожидания очереди не входит в тайм-аут загрузки.
-    private async Task<string> DownloadAsync(PromoCodePair pair, CancellationToken cancellationToken)
+    private async Task<string> DownloadAsync(PromoGame pair, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(httpClient.Timeout);

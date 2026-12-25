@@ -24,7 +24,7 @@ public sealed partial class SqliteDatabase
     }
 
     /// <summary>Проверяет шифр, затем применяет миграции и регистрирует источники в одной транзакции.</summary>
-    public void Initialize(TimeZoneInfo timeZone, params PromoCodePair[] pairs)
+    public void Initialize(TimeZoneInfo timeZone, params PromoGame[] pairs)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var connection = Open();

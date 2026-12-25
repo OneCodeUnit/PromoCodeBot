@@ -3,10 +3,10 @@ using PromoCodeBot.Scheduling;
 
 namespace PromoCodeBot;
 
-internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoCodePair> configuredPairs, TimeProvider timeProvider)
+internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoGame> configuredPairs, TimeProvider timeProvider)
     : BackgroundService
 {
-    private readonly PromoCodePair[] pairs = configuredPairs.ToArray();
+    private readonly PromoGame[] pairs = configuredPairs.ToArray();
     private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     /// <summary>Проверяет все пары по их расписанию и ждёт ближайшего срока среди них.</summary>

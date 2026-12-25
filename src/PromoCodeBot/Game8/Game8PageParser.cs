@@ -15,11 +15,11 @@ public sealed partial class Game8PageParser
 
     /// <summary>Извлекает действующие и трансляционные коды из ожидаемой структуры статьи Game8.</summary>
     /// <remarks>При неоднозначных или неполных данных разбор завершается ошибкой, чтобы сохранить предыдущий каталог.</remarks>
-    public PromoCodeSnapshot Parse(string html, PromoCodePair pair)
+    public PromoCodeSnapshot Parse(string html, PromoGame pair)
     {
-        var petitPlanet = pair.Id == PromoCodePair.PetitPlanetGame8.Id;
-        var genshinOrStarRail = pair.Id == PromoCodePair.GenshinImpactGame8.Id || pair.Id == PromoCodePair.HonkaiStarRailGame8.Id;
-        if (!petitPlanet && !genshinOrStarRail && pair.Id != PromoCodePair.ZenlessZoneZeroGame8.Id)
+        var petitPlanet = pair.Game == GameId.PetitPlanet;
+        var genshinOrStarRail = pair.Game == GameId.GenshinImpact || pair.Game == GameId.HonkaiStarRail;
+        if (!petitPlanet && !genshinOrStarRail && pair.Game != GameId.ZenlessZoneZero)
         {
             throw new ArgumentException($"Unsupported Game8 pair '{pair.Id}'.", nameof(pair));
         }
@@ -48,7 +48,7 @@ public sealed partial class Game8PageParser
             : ReadLivestream(blocks, codeChapters, pair);
         var active = FindActiveSection(blocks, codeChapters, streamBlocks, pair);
         var (activeCodes, activeNotes) = ReadSection(active, PromoCodeSection.Active, pair,
-            pair.Id == PromoCodePair.ZenlessZoneZeroGame8.Id ? ZzzCodeHeader : RedeemCodesHeader);
+            pair.Game == GameId.ZenlessZoneZero ? ZzzCodeHeader : RedeemCodesHeader);
         var alternativeNote = genshinOrStarRail ? null : activeNotes.FirstOrDefault(note =>
             ReadText(note).Contains("alternative codes", StringComparison.OrdinalIgnoreCase));
         var snapshot = BuildSnapshot(activeCodes.Concat(livestreamCodes), alternativeNote is null ? null : ReadText(alternativeNote));
@@ -57,7 +57,7 @@ public sealed partial class Game8PageParser
         return snapshot with { ArchivedKeys = archived };
     }
 
-    private static HashSet<string> ReadArchivedKeys(IElement[] blocks, PromoCodePair pair)
+    private static HashSet<string> ReadArchivedKeys(IElement[] blocks, PromoGame pair)
     {
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var inArchive = false;
@@ -117,7 +117,7 @@ public sealed partial class Game8PageParser
     }
 
     private static IElement[] FindActiveSection(
-        IElement[] blocks, IElement[] codeChapters, IElement[] streamBlocks, PromoCodePair pair)
+        IElement[] blocks, IElement[] codeChapters, IElement[] streamBlocks, PromoGame pair)
     {
         // Ищем саму таблицу до инструкций и архива. Текст и уровень подзаголовка
         // меняются, а таблицы трансляций уже разобраны отдельно.
@@ -140,10 +140,10 @@ public sealed partial class Game8PageParser
         return codeChapters[index..end];
     }
 
-    private static void ValidateActiveSection(IElement[] beforeTable, IElement table, PromoCodePair pair)
+    private static void ValidateActiveSection(IElement[] beforeTable, IElement table, PromoGame pair)
     {
-        var game = pair.Id == PromoCodePair.ZenlessZoneZeroGame8.Id ? @"\b(?:Zenless Zone Zero|ZZZ)\b"
-            : pair.Id == PromoCodePair.HonkaiStarRailGame8.Id ? @"\b(?:Star Rail|HSR)\b"
+        var game = pair.Game == GameId.ZenlessZoneZero ? @"\b(?:Zenless Zone Zero|ZZZ)\b"
+            : pair.Game == GameId.HonkaiStarRail ? @"\b(?:Star Rail|HSR)\b"
             : $@"\b{Regex.Escape(pair.GameName)}\b";
         // Два заголовка одного уровня могут означать, что первая таблица потеряна.
         var previousTable = Array.FindLastIndex(beforeTable, block => block.LocalName == "table" && IsCodeTable(block));

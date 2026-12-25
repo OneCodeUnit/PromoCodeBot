@@ -2,14 +2,14 @@ using PromoCodeBot.Catalog;
 
 namespace PromoCodeBot.Tests;
 
-public sealed class PromoCodePairTests
+public sealed class PromoGameTests
 {
     [Theory]
     [InlineData("3BRINGER1202", "3BRINGER1202")]
     [InlineData("CODE&name=VALUE#", "CODE%26name%3DVALUE%23")]
     public void RedemptionUrlEscapesTheCode(string code, string escapedCode)
     {
-        var url = PromoCodePair.ZenlessZoneZeroGame8.GetRedemptionUrl(code);
+        var url = PromoGame.ZenlessZoneZero.GetRedemptionUrl(code);
 
         Assert.Equal($"https://zenless.hoyoverse.com/redemption?code={escapedCode}&lang=ru-ru", url.AbsoluteUri);
     }
@@ -21,10 +21,10 @@ public sealed class PromoCodePairTests
     [InlineData("honkai-star-rail-game8", "Honkai-Star-Rail/archives/410296", "hsr.hoyoverse.com/gift")]
     public void ArticleAndRedemptionBelongToGame(string id, string article, string redemption)
     {
-        PromoCodePair[] pairs = [PromoCodePair.ZenlessZoneZeroGame8, PromoCodePair.PetitPlanetGame8,
-            PromoCodePair.GenshinImpactGame8, PromoCodePair.HonkaiStarRailGame8];
+        PromoGame[] pairs = [PromoGame.ZenlessZoneZero, PromoGame.PetitPlanet,
+            PromoGame.GenshinImpact, PromoGame.HonkaiStarRail];
         var pair = Assert.Single(pairs, candidate => candidate.Id == id);
-        Assert.Equal("game8", pair.SourceId);
+        Assert.Equal(["game8", pair.Game == GameId.PetitPlanet ? "petithub" : "prydwen"], pair.Pages.Select(page => page.SourceId));
         Assert.Equal($"https://game8.co/games/{article}", pair.SourceUrl.AbsoluteUri);
         Assert.StartsWith($"https://{redemption}?code=PTPL1204%26test", pair.GetRedemptionUrl("PTPL1204&test").AbsoluteUri);
     }

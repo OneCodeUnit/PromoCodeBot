@@ -26,9 +26,9 @@ public abstract class TelegramTestContext : IDisposable
     private protected const string DatabaseKey = "promocodebot-telegram-test-key";
     private protected const long Owner = 9_000_000_001;
     private protected const long Other = 9_000_000_002;
-    private protected static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
-    private protected static readonly PromoCodePair PetitPlanet = PromoCodePair.PetitPlanetGame8;
-    private protected static readonly PromoCodePair[] Pairs = [Pair, PetitPlanet];
+    private protected static readonly PromoGame Pair = PromoGame.ZenlessZoneZero;
+    private protected static readonly PromoGame PetitPlanet = PromoGame.PetitPlanet;
+    private protected static readonly PromoGame[] Pairs = [Pair, PetitPlanet];
     private protected static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private protected static readonly DateOnly FirstDay = new(2026, 12, 7);
     private protected readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-telegram-{Guid.NewGuid():N}", "bot.db");

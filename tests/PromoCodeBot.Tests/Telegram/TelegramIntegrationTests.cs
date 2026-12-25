@@ -26,7 +26,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
     [Fact]
     public async Task GenshinAllCodesLinksActiveCodesEvenWithTextSubscription()
     {
-        var pair = PromoCodePair.GenshinImpactGame8;
+        var pair = PromoGame.GenshinImpact;
         new SqliteDatabase(path, DatabaseKey).Initialize(Moscow, pair);
         var handler = new TelegramUpdateHandler(bot, new TelegramMessages(bot), store, [Pair, pair], Moscow);
         Assert.True(store.ApplySnapshot(pair.Id, FirstDay, 1, new PromoCodeSnapshot([Code("GENSHINGIFT")], null)));
@@ -209,9 +209,9 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
             """;
         var token = TestContext.Current.CancellationToken;
         var fixtures = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Game8");
-        var genshin = PromoCodePair.GenshinImpactGame8;
-        var starRail = PromoCodePair.HonkaiStarRailGame8;
-        var pairFixtures = new (PromoCodePair Pair, string Fixture)[]
+        var genshin = PromoGame.GenshinImpact;
+        var starRail = PromoGame.HonkaiStarRail;
+        var pairFixtures = new (PromoGame Pair, string Fixture)[]
         {
             (Pair, "zzz-codes.html"),
             (PetitPlanet, "petit-planet-codes.html"),
@@ -361,7 +361,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
             }
         }
 
-        ApiCall MessageFor(PromoCodePair pair, int skip = 0) => Assert.Single(
+        ApiCall MessageFor(PromoGame pair, int skip = 0) => Assert.Single(
             api.Calls.Where(call => call.Method == "sendMessage").Skip(skip),
             call => Text(call).Contains(pair.GameName, StringComparison.Ordinal));
 

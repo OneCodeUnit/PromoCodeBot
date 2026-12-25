@@ -9,13 +9,13 @@ internal sealed class TelegramDeliveryWorker(
     PromoCodeStore store,
     HourlyNotificationQueue hourly,
     TelegramMessages messages,
-    IEnumerable<PromoCodePair> configuredPairs,
+    IEnumerable<PromoGame> configuredPairs,
     TimeProvider timeProvider,
     ILogger<TelegramDeliveryWorker> logger) : BackgroundService
 {
     private static readonly TimeSpan GlobalInterval = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan ChatInterval = TimeSpan.FromSeconds(1);
-    private readonly Dictionary<string, PromoCodePair> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
+    private readonly Dictionary<string, PromoGame> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
     private DateTimeOffset nextGlobalSend = DateTimeOffset.MinValue;
     private DateTimeOffset? nextImmediateScan = DateTimeOffset.MinValue;
 

@@ -14,10 +14,10 @@ public sealed class PromoCodeStoreTests : IDisposable
     private const long Chat = 9_000_000_001;
     private const long OtherChat = 9_000_000_002;
     private static readonly DateOnly FirstDay = new(2031, 4, 9);
-    private static readonly PromoCodePair Game8 = PromoCodePair.ZenlessZoneZeroGame8;
-    private static readonly PromoCodePair PetitPlanet = PromoCodePair.PetitPlanetGame8;
-    private static readonly PromoCodePair OtherGame = Game8 with { Id = OtherPair };
-    private static readonly PromoCodePair OtherSource = Game8 with { Id = "zzz-source2", SourceId = "source2" };
+    private static readonly PromoGame Game8 = PromoGame.ZenlessZoneZero;
+    private static readonly PromoGame PetitPlanet = PromoGame.PetitPlanet;
+    private static readonly PromoGame OtherGame = Game8 with { Id = OtherPair };
+    private static readonly PromoGame OtherSource = Game8 with { Id = "zzz-source2", SourceId = "source2" };
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-tests-{Guid.NewGuid():N}", "bot.db");
     private readonly TestClock clock = new(new DateTimeOffset(2031, 4, 9, 0, 0, 0, TimeSpan.Zero));
@@ -646,8 +646,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     [Fact]
     public void DecemberArchivesProtectNewAndExistingCatalogsBeforeAnyGame8Request()
     {
-        var genshin = PromoCodePair.GenshinImpactGame8;
-        var starRail = PromoCodePair.HonkaiStarRailGame8;
+        var genshin = PromoGame.GenshinImpact;
+        var starRail = PromoGame.HonkaiStarRail;
         database.Initialize(Moscow, Game8, PetitPlanet, genshin, starRail);
         Assert.Equal(531L, ReadScalar("SELECT count(*) FROM promo_codes WHERE declared_expired = 1;"));
         Assert.Null(store.GetLatestBatch(Pair));

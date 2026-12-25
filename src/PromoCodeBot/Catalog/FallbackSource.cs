@@ -8,34 +8,21 @@ namespace PromoCodeBot.Catalog;
 
 internal sealed class FallbackSource(Game8PageClient client)
 {
-    public static PromoCodePair? For(PromoCodePair pair)
+    public static PromoGame? For(PromoGame pair)
     {
         if (pair.SourceId != "game8")
         {
             return null;
         }
 
-        var path = pair.Game switch
-        {
-            GameId.ZenlessZoneZero => "zenless",
-            GameId.HonkaiStarRail => "star-rail",
-            GameId.GenshinImpact => "genshin-impact",
-            _ => null
-        };
-        if (path is not null)
-        {
-            return pair with { SourceId = "prydwen", SourceName = "Prydwen", SourceUrl = new($"https://www.prydwen.gg/{path}/codes") };
-        }
-
-        return pair.Game == GameId.PetitPlanet
-            ? pair with { SourceId = "petithub", SourceName = "PetitHub", SourceUrl = new("https://petithub.ru/promocodes/") }
-            : null;
+        var page = pair.Pages.ElementAtOrDefault(1);
+        return page is null ? null : pair with { SourceId = page.SourceId, SourceName = page.SourceName, SourceUrl = page.SourceUrl };
     }
 
-    public async Task<PromoCodeSnapshot> ReadSnapshotAsync(PromoCodePair fallback, CancellationToken token) =>
+    public async Task<PromoCodeSnapshot> ReadSnapshotAsync(PromoGame fallback, CancellationToken token) =>
         Parse(await client.GetHtmlAsync(fallback, token), fallback);
 
-    internal static PromoCodeSnapshot Parse(string html, PromoCodePair fallback)
+    internal static PromoCodeSnapshot Parse(string html, PromoGame fallback)
     {
         using var document = new HtmlParser().ParseDocument(html);
         var canonical = document.QuerySelector("link[rel=canonical]")?.GetAttribute("href");

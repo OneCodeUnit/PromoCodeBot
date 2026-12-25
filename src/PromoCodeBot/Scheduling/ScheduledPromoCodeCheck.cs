@@ -20,7 +20,7 @@ internal sealed class ScheduledPromoCodeCheck(
 
     /// <summary>Выполняет проверку по расписанию, сохраняет результат и возвращает срок следующего запуска.</summary>
     /// <remarks>Сетевые и структурные ошибки записываются как сбой цикла; отмена приложения не считается ошибкой проверки.</remarks>
-    public async Task<DateTimeOffset> RunIfDueAsync(PromoCodePair pair, CancellationToken stoppingToken)
+    public async Task<DateTimeOffset> RunIfDueAsync(PromoGame pair, CancellationToken stoppingToken)
     {
         stoppingToken.ThrowIfCancellationRequested();
         if (!sources.TryGetValue(pair.SourceId, out var source))

@@ -34,7 +34,7 @@ public sealed class FallbackSourceTests
     [InlineData(GameId.GenshinImpact, "genshin-impact")]
     public void ReadsOnlyActiveCardsForTheRequestedGame(GameId game, string path)
     {
-        var pair = FallbackSource.For(PromoCodePair.ZenlessZoneZeroGame8 with { Game = game })!;
+        var pair = FallbackSource.For(PromoGame.ZenlessZoneZero with { Game = game })!;
         var url = $"https://www.prydwen.gg/{path}/codes";
         Assert.Equal(new Uri(url), pair.SourceUrl);
         var snapshot = FallbackSource.Parse(Prydwen(url, "MixedCase"), pair);
@@ -53,7 +53,7 @@ public sealed class FallbackSourceTests
     [Fact]
     public void RejectsOversizedFallbackCatalog()
     {
-        var pair = FallbackSource.For(PromoCodePair.ZenlessZoneZeroGame8)!;
+        var pair = FallbackSource.For(PromoGame.ZenlessZoneZero)!;
         var codes = Enumerable.Range(1, 501).Select(index => $"CODE{index}").ToArray();
         var error = Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(Prydwen(pair.SourceUrl.AbsoluteUri, codes), pair));
         Assert.Contains("delivery budget", error.Message);
@@ -62,7 +62,7 @@ public sealed class FallbackSourceTests
     [Fact]
     public void PetitHubUsesExplicitOffsetAndSeparatesTheArchive()
     {
-        var pair = FallbackSource.For(PromoCodePair.PetitPlanetGame8)!;
+        var pair = FallbackSource.For(PromoGame.PetitPlanet)!;
         const string html = """
             <link rel="canonical" href="https://petithub.ru/promocodes/">
             <section class="promo-group"><h3 class="group-title">Активные</h3>

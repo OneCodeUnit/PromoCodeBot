@@ -8,8 +8,8 @@ public sealed class Game8PageParserTests
     private const string TableHeader = "<tr><th>Code</th><th>Rewards</th></tr>";
     private const string RedemptionHeading = "<h2>How to Redeem Codes</h2>";
     private const string StreamNote = "<p class='a-paragraph'><b>STREAM</b> expires on <b>April 9, 2031</b> at <b>9:30 PM (UTC+8)</b>.</p>";
-    private static readonly PromoCodePair Zzz = PromoCodePair.ZenlessZoneZeroGame8;
-    private static readonly PromoCodePair PetitPlanet = PromoCodePair.PetitPlanetGame8;
+    private static readonly PromoGame Zzz = PromoGame.ZenlessZoneZero;
+    private static readonly PromoGame PetitPlanet = PromoGame.PetitPlanet;
     private const string PetitPlanetChapterEnd = "<h2>How to Redeem Petit Planet Codes</h2>";
     private const string PetitPlanetStreamHeading = "<h3>Version 1.2 Livestream Codes</h3>";
     private readonly Game8PageParser parser = new();
@@ -17,7 +17,7 @@ public sealed class Game8PageParserTests
     [Fact]
     public async Task GenshinReadsActiveCodesAndAppliesTheSharedSpecialProgramDeadline()
     {
-        var snapshot = parser.Parse(await ReadFixture("genshin-impact-codes.html"), PromoCodePair.GenshinImpactGame8);
+        var snapshot = parser.Parse(await ReadFixture("genshin-impact-codes.html"), PromoGame.GenshinImpact);
 
         var active = snapshot.Codes.Where(code => code.Sections == PromoCodeSection.Active).ToArray();
         Assert.Equal(["BDDXLL2RKD9S", "POYMANSXF877", "PJ2KEBRAYSRM", "CDOF4X83H7X2", "GENSHINGIFT"],
@@ -42,7 +42,7 @@ public sealed class Game8PageParserTests
     public async Task GenshinRejectsSpecialProgramCodesWithoutAReadableDeadline()
     {
         var html = (await ReadFixture("genshin-impact-codes.html")).Replace("UTC-4", "local time", StringComparison.Ordinal);
-        var exception = Assert.Throws<InvalidDataException>(() => parser.Parse(html, PromoCodePair.GenshinImpactGame8));
+        var exception = Assert.Throws<InvalidDataException>(() => parser.Parse(html, PromoGame.GenshinImpact));
 
         Assert.Contains("one readable deadline", exception.Message);
     }
@@ -50,7 +50,7 @@ public sealed class Game8PageParserTests
     [Fact]
     public async Task StarRailReadsAllActiveRowsAndSeparatesTheExpiredArchive()
     {
-        var snapshot = parser.Parse(await ReadFixture("honkai-star-rail-codes.html"), PromoCodePair.HonkaiStarRailGame8);
+        var snapshot = parser.Parse(await ReadFixture("honkai-star-rail-codes.html"), PromoGame.HonkaiStarRail);
 
         Assert.Equal(["7B4VU9SSYEVT", "AeonAha", "OMEGA", "CREATIONNYMPH", "FAREWELL", "IFYOUAREREADINGTHIS", "STARRAILGIFT"],
             snapshot.Codes.Select(code => code.Code));
@@ -83,11 +83,11 @@ public sealed class Game8PageParserTests
         var activeStreamHtml = html.Insert(instructions, hasSubheading ? streamSection : streamSection.Replace("Livestream Redeem Codes", heading));
         if (!recognized)
         {
-            Assert.Throws<InvalidDataException>(() => parser.Parse(activeStreamHtml, PromoCodePair.HonkaiStarRailGame8));
+            Assert.Throws<InvalidDataException>(() => parser.Parse(activeStreamHtml, PromoGame.HonkaiStarRail));
             return;
         }
 
-        var snapshot = parser.Parse(activeStreamHtml, PromoCodePair.HonkaiStarRailGame8);
+        var snapshot = parser.Parse(activeStreamHtml, PromoGame.HonkaiStarRail);
 
         var stream = snapshot.Codes.Where(code => code.Sections == PromoCodeSection.Livestream).ToArray();
         Assert.Equal(["NEVERGONNAGIVE", "NEVERGONNAMAKE", "AHABLESSYOU"], stream.Select(code => code.Code));
@@ -170,7 +170,7 @@ public sealed class Game8PageParserTests
             .Replace("List of Working Redeem Codes", "Still available", StringComparison.Ordinal);
 
         Assert.Equal(3, parser.Parse(html, PetitPlanet).Codes.Count);
-        Assert.Throws<InvalidDataException>(() => parser.Parse(html, PromoCodePair.GenshinImpactGame8));
+        Assert.Throws<InvalidDataException>(() => parser.Parse(html, PromoGame.GenshinImpact));
     }
 
     [Theory]
@@ -182,8 +182,8 @@ public sealed class Game8PageParserTests
     {
         var pair = fixture switch
         {
-            "genshin-impact-codes.html" => PromoCodePair.GenshinImpactGame8,
-            "honkai-star-rail-codes.html" => PromoCodePair.HonkaiStarRailGame8,
+            "genshin-impact-codes.html" => PromoGame.GenshinImpact,
+            "honkai-star-rail-codes.html" => PromoGame.HonkaiStarRail,
             _ => Zzz
         };
         var html = (await ReadFixture(fixture))

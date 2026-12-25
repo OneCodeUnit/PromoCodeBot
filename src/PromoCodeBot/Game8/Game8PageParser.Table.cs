@@ -7,7 +7,7 @@ namespace PromoCodeBot.Game8;
 
 public sealed partial class Game8PageParser
 {    private static (PromoCode[] Codes, IElement[] Notes) ReadSection(
-        IElement[] blocks, PromoCodeSection section, PromoCodePair pair, string codePattern)
+        IElement[] blocks, PromoCodeSection section, PromoGame pair, string codePattern)
     {
         var tableIndex = Array.FindIndex(blocks, block => block.LocalName == "table");
         if (tableIndex < 0 || blocks.Count(block => block.LocalName == "table") != 1)
@@ -23,7 +23,7 @@ public sealed partial class Game8PageParser
 
         var headers = rows[0].Children.Select(ReadText).ToArray();
         var codeColumn = Array.FindIndex(headers, text => Regex.IsMatch(text, codePattern, HeadingOptions));
-        var starRail = pair.Id == PromoCodePair.HonkaiStarRailGame8.Id;
+        var starRail = pair.Game == GameId.HonkaiStarRail;
         var rewardsPattern = starRail ? @"\ARewards?\z" : @"\ARewards\z";
         var rewardsColumn = Array.FindIndex(headers, text => Regex.IsMatch(text, rewardsPattern, HeadingOptions));
         if (headers.Length != 2 || codeColumn < 0 || rewardsColumn < 0 ||
@@ -63,7 +63,7 @@ public sealed partial class Game8PageParser
 
     private static bool HasSpans(IElement cell) => cell.HasAttribute("colspan") || cell.HasAttribute("rowspan");
 
-    private static PromoCode ReadRow(IElement codeCell, IElement rewardsCell, PromoCodeSection section, PromoCodePair pair)
+    private static PromoCode ReadRow(IElement codeCell, IElement rewardsCell, PromoCodeSection section, PromoGame pair)
     {
         var inputs = codeCell.QuerySelectorAll("input.a-clipboard__textInput");
         var code = inputs.Length == 1 ? NormalizeSpace(inputs[0].GetAttribute("value") ?? "") : "";
@@ -79,9 +79,9 @@ public sealed partial class Game8PageParser
             throw new InvalidDataException($"Unrecognized rewards for {code}.");
         }
 
-        var petitPlanet = pair.Id == PromoCodePair.PetitPlanetGame8.Id;
+        var petitPlanet = pair.Game == GameId.PetitPlanet;
         var rewardBlocks = rewardsCell.Children.AsEnumerable();
-        if (pair.Id == PromoCodePair.HonkaiStarRailGame8.Id)
+        if (pair.Game == GameId.HonkaiStarRail)
         {
             // Game8 дополняет строки Star Rail пустыми блоками до одинакового числа наград.
             rewardBlocks = rewardBlocks.Where(reward => reward.Children.Length > 0 || !string.IsNullOrWhiteSpace(reward.TextContent));
@@ -95,8 +95,8 @@ public sealed partial class Game8PageParser
             throw new InvalidDataException($"Expected at least one reward for {code}.");
         }
 
-        var region = pair.Id == PromoCodePair.ZenlessZoneZeroGame8.Id ? ReadRegion(codeCell, widget) : null;
-        var (added, expiry) = petitPlanet || pair.Id == PromoCodePair.GenshinImpactGame8.Id
+        var region = pair.Game == GameId.ZenlessZoneZero ? ReadRegion(codeCell, widget) : null;
+        var (added, expiry) = petitPlanet || pair.Game == GameId.GenshinImpact
             ? ReadCodeDates(codeCell, widget) : default;
         return new PromoCode(code, code.ToUpperInvariant(), region,
             rewards, section, Note: null, ExpiresAt: expiry, DeclaredExpired: false)

@@ -7,7 +7,7 @@ namespace PromoCodeBot.Tests;
 
 public sealed class Game8PageClientTests
 {
-    private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
+    private static readonly PromoGame Pair = PromoGame.ZenlessZoneZero;
 
     [Fact]
     public async Task GetsHtmlFromTheConfiguredArticle()
@@ -33,7 +33,7 @@ public sealed class Game8PageClientTests
         var client = new Game8PageClient(http, clock);
 
         var first = client.GetHtmlAsync(Pair, stop.Token);
-        var second = client.GetHtmlAsync(PromoCodePair.PetitPlanetGame8, stop.Token);
+        var second = client.GetHtmlAsync(PromoGame.PetitPlanet, stop.Token);
         clock.Now = clock.Now.AddSeconds(3);
         Assert.Equal([Pair.SourceUrl], handler.Requests);
         Assert.False(clock.Timers.Reader.TryRead(out _));
@@ -46,7 +46,7 @@ public sealed class Game8PageClientTests
         clock.Now += pause.DueAfter;
         pause.Fire();
         Assert.Equal("ok", await second.WaitAsync(stop.Token));
-        Assert.Equal([Pair.SourceUrl, PromoCodePair.PetitPlanetGame8.SourceUrl], handler.Requests);
+        Assert.Equal([Pair.SourceUrl, PromoGame.PetitPlanet.SourceUrl], handler.Requests);
     }
 
     [Fact]
@@ -63,15 +63,15 @@ public sealed class Game8PageClientTests
 
         clock.Now = clock.Now.AddMilliseconds(350);
         using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        var waiting = client.GetHtmlAsync(PromoCodePair.PetitPlanetGame8, cancelled.Token);
+        var waiting = client.GetHtmlAsync(PromoGame.PetitPlanet, cancelled.Token);
         var pause = await clock.Timers.Reader.ReadAsync(stop.Token);
         Assert.Equal(TimeSpan.FromMilliseconds(650), pause.DueAfter);
         await cancelled.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
 
         clock.Now += pause.DueAfter;
-        Assert.Equal("ok", await client.GetHtmlAsync(PromoCodePair.GenshinImpactGame8, stop.Token));
-        Assert.Equal([Pair.SourceUrl, PromoCodePair.GenshinImpactGame8.SourceUrl], handler.Requests);
+        Assert.Equal("ok", await client.GetHtmlAsync(PromoGame.GenshinImpact, stop.Token));
+        Assert.Equal([Pair.SourceUrl, PromoGame.GenshinImpact.SourceUrl], handler.Requests);
         Assert.False(clock.Timers.Reader.TryRead(out _));
     }
 

@@ -12,8 +12,8 @@ namespace PromoCodeBot.Tests;
 public sealed class ScheduledPromoCodeCheckTests : IDisposable
 {
     private const string DatabaseKey = "promocodebot-schedule-test-key";
-    private static readonly PromoCodePair Pair = PromoCodePair.ZenlessZoneZeroGame8;
-    private static readonly PromoCodePair PetitPlanet = PromoCodePair.PetitPlanetGame8;
+    private static readonly PromoGame Pair = PromoGame.ZenlessZoneZero;
+    private static readonly PromoGame PetitPlanet = PromoGame.PetitPlanet;
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private static readonly DailyCheckSchedule Schedule = new(new TimeOnly(9, 0), Moscow, (_, _) => TimeSpan.Zero);
     private readonly string path = Path.Combine(Path.GetTempPath(), $"promocodebot-schedule-{Guid.NewGuid():N}", "bot.db");
@@ -802,7 +802,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         Assert.Contains("unsupported character encoding", store.GetLatestCheck(Pair.Id)?.Diagnostic);
     }
 
-    private PromoCodeStore OpenStore(params PromoCodePair[] pairs)
+    private PromoCodeStore OpenStore(params PromoGame[] pairs)
     {
         var database = new SqliteDatabase(path, DatabaseKey);
         database.Initialize(Moscow, pairs.Length == 0 ? [Pair] : pairs);
@@ -906,9 +906,9 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
     private sealed class StubSource(string sourceId) : IPromoCodeSource
     {
         public string SourceId => sourceId;
-        public List<PromoCodePair> Requests { get; } = [];
+        public List<PromoGame> Requests { get; } = [];
 
-        public Task<PromoCodeSnapshot> ReadSnapshotAsync(PromoCodePair pair, CancellationToken cancellationToken)
+        public Task<PromoCodeSnapshot> ReadSnapshotAsync(PromoGame pair, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(pair);

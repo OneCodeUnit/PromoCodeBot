@@ -9,7 +9,9 @@ public enum GameId
     HonkaiStarRail
 }
 
-public sealed record PromoCodePair(
+public sealed record SourcePage(string SourceId, string SourceName, Uri SourceUrl);
+
+public sealed record PromoGame(
     string Id,
     string GameName,
     string SourceId,
@@ -18,7 +20,7 @@ public sealed record PromoCodePair(
     string RedemptionUrlTemplate,
     GameId Game = GameId.Unknown)
 {
-    public static PromoCodePair ZenlessZoneZeroGame8 { get; } = new(
+    public static PromoGame ZenlessZoneZero { get; } = new(
         Game: GameId.ZenlessZoneZero,
         Id: "zzz-game8",
         GameName: "Zenless Zone Zero",
@@ -27,7 +29,7 @@ public sealed record PromoCodePair(
         SourceUrl: new Uri("https://game8.co/games/Zenless-Zone-Zero/archives/435683"),
         RedemptionUrlTemplate: "https://zenless.hoyoverse.com/redemption?code={code}&lang=ru-ru");
 
-    public static PromoCodePair PetitPlanetGame8 { get; } = new(
+    public static PromoGame PetitPlanet { get; } = new(
         Game: GameId.PetitPlanet,
         Id: "petit-planet-game8",
         GameName: "Petit Planet",
@@ -36,7 +38,7 @@ public sealed record PromoCodePair(
         SourceUrl: new Uri("https://game8.co/games/Petit-Planet/archives/636577"),
         RedemptionUrlTemplate: "https://planet.hoyoverse.com/ru-ru/redeem?code={code}");
 
-    public static PromoCodePair GenshinImpactGame8 { get; } = new(
+    public static PromoGame GenshinImpact { get; } = new(
         Game: GameId.GenshinImpact,
         Id: "genshin-impact-game8",
         GameName: "Genshin Impact",
@@ -45,7 +47,7 @@ public sealed record PromoCodePair(
         SourceUrl: new Uri("https://game8.co/games/Genshin-Impact/archives/304759"),
         RedemptionUrlTemplate: "https://genshin.hoyoverse.com/ru/gift?code={code}");
 
-    public static PromoCodePair HonkaiStarRailGame8 { get; } = new(
+    public static PromoGame HonkaiStarRail { get; } = new(
         Game: GameId.HonkaiStarRail,
         Id: "honkai-star-rail-game8",
         GameName: "Honkai: Star Rail",
@@ -53,6 +55,18 @@ public sealed record PromoCodePair(
         SourceName: "Game8",
         SourceUrl: new Uri("https://game8.co/games/Honkai-Star-Rail/archives/410296"),
         RedemptionUrlTemplate: "https://hsr.hoyoverse.com/gift?code={code}");
+
+    public SourcePage[] Pages => Game switch
+    {
+        GameId.ZenlessZoneZero => [Game8Page, Prydwen("zenless")],
+        GameId.HonkaiStarRail => [Game8Page, Prydwen("star-rail")],
+        GameId.GenshinImpact => [Game8Page, Prydwen("genshin-impact")],
+        GameId.PetitPlanet => [Game8Page, new("petithub", "PetitHub", new("https://petithub.ru/promocodes/"))],
+        _ => [Game8Page]
+    };
+
+    private SourcePage Game8Page => new(SourceId, SourceName, SourceUrl);
+    private static SourcePage Prydwen(string path) => new("prydwen", "Prydwen", new($"https://www.prydwen.gg/{path}/codes"));
 
     /// <summary>Подставляет код в ссылку погашения, предварительно кодируя его для URL.</summary>
     public Uri GetRedemptionUrl(string code) =>

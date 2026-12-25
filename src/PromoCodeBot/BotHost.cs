@@ -37,10 +37,10 @@ internal static class BotHost
         builder.Services.AddSingleton(timeZone);
         builder.Services.AddSingleton(services => DailyCheckSchedule.WithJitter(
             checkTime, timeZone, services.GetRequiredService<SqliteDatabase>().ReadScheduleSeed()));
-        builder.Services.AddSingleton(PromoCodePair.ZenlessZoneZeroGame8);
-        builder.Services.AddSingleton(PromoCodePair.PetitPlanetGame8);
-        builder.Services.AddSingleton(PromoCodePair.GenshinImpactGame8);
-        builder.Services.AddSingleton(PromoCodePair.HonkaiStarRailGame8);
+        builder.Services.AddSingleton(PromoGame.ZenlessZoneZero);
+        builder.Services.AddSingleton(PromoGame.PetitPlanet);
+        builder.Services.AddSingleton(PromoGame.GenshinImpact);
+        builder.Services.AddSingleton(PromoGame.HonkaiStarRail);
         builder.Services.AddSingleton(new SqliteDatabase(config["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath, databaseKey));
         builder.Services.AddSingleton<PromoCodeStore>();
         builder.Services.AddSingleton<HourlyNotificationQueue>();
@@ -96,6 +96,6 @@ internal static class BotHost
     internal static void Initialize(IHost host)
     {
         host.Services.GetRequiredService<SqliteDatabase>().Initialize(
-            host.Services.GetRequiredService<TimeZoneInfo>(), host.Services.GetServices<PromoCodePair>().ToArray());
+            host.Services.GetRequiredService<TimeZoneInfo>(), host.Services.GetServices<PromoGame>().ToArray());
     }
 }

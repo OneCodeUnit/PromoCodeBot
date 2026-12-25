@@ -7,8 +7,8 @@ namespace PromoCodeBot.Tests;
 public sealed class LegacyDatabaseMigrationTests : IDisposable
 {
     private const string FixtureKey = "promocodebot-legacy-fixture";
-    private static readonly PromoCodePair Zzz = PromoCodePair.ZenlessZoneZeroGame8;
-    private static readonly PromoCodePair Planet = PromoCodePair.PetitPlanetGame8;
+    private static readonly PromoGame Zzz = PromoGame.ZenlessZoneZero;
+    private static readonly PromoGame Planet = PromoGame.PetitPlanet;
     private static readonly TimeZoneInfo Moscow = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
     private readonly string directory = Directory.CreateTempSubdirectory("promocodebot-legacy-").FullName;
     private string DatabasePath => Path.Combine(directory, "bot.sqlite");

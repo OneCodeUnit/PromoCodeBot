@@ -14,11 +14,11 @@ internal sealed class TelegramUpdateHandler(
     ITelegramBotClient bot,
     TelegramMessages messages,
     PromoCodeStore store,
-    IEnumerable<PromoCodePair> configuredPairs,
+    IEnumerable<PromoGame> configuredPairs,
     TimeZoneInfo timeZone)
 {
     private const string ConfirmDataDeletion = "confirm-delete-data";
-    private readonly Dictionary<string, PromoCodePair> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
+    private readonly Dictionary<string, PromoGame> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
 
     /// <summary>Обрабатывает команды, текст и нажатия кнопок, проверяя входные данные и владельца подписки.</summary>
     public async Task HandleAsync(Update update, string? botUsername, CancellationToken cancellationToken)
@@ -117,17 +117,17 @@ internal sealed class TelegramUpdateHandler(
             WithBack(action == "subscribe-list" ? "subscriptions" : "menu", pairs.Values
                 .Select(pair => new[] { Button(PairLabel(pair), $"pair:{action}:{pair.Id}") }).ToArray()));
 
-    private Task ShowSignupFormatAsync(ChatTarget target, PromoCodePair pair, string action) =>
+    private Task ShowSignupFormatAsync(ChatTarget target, PromoGame pair, string action) =>
         messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nВыберите формат промокодов.",
             FormatKeyboard($"{(action == "subscribe-list" ? "signup-list" : "signup")}:{pair.Id}", action));
 
-    private Task ShowConfirmationAsync(ChatTarget target, PromoCodePair pair, SubscriptionFormat format, string action) =>
+    private Task ShowConfirmationAsync(ChatTarget target, PromoGame pair, SubscriptionFormat format, string action) =>
         messages.MenuAsync(target, $"Подписаться на <b>{PairName(pair)}</b>?\n({FormatLabel(format)}).",
             WithBack($"pair:{action}:{pair.Id}",
                 [Button("Подтвердить", $"confirm:{pair.Id}:{FormatId(format)}"),
                  Button("Отмена", action == "subscribe-list" ? "subscriptions" : "menu")]));
 
-    private async Task ConfirmAsync(ChatTarget target, PromoCodePair pair, SubscriptionFormat format)
+    private async Task ConfirmAsync(ChatTarget target, PromoGame pair, SubscriptionFormat format)
     {
         var result = store.Subscribe(target.Id, pair.Id, format);
         if (!result.Created)
@@ -190,28 +190,28 @@ internal sealed class TelegramUpdateHandler(
         return messages.MenuAsync(target, "Ваши данные удалены из базы бота.", WithBack("menu"));
     }
 
-    private Task ShowFormatChangeAsync(ChatTarget target, PromoCodePair pair, long enrollment) =>
+    private Task ShowFormatChangeAsync(ChatTarget target, PromoGame pair, long enrollment) =>
         OwnsSubscription(target, pair, enrollment)
             ? messages.MenuAsync(target, $"Выберите формат для <b>{PairName(pair)}</b>.",
                 FormatKeyboard(FormattableString.Invariant($"set:{pair.Id}:{enrollment}"), "subscriptions"))
             : ShowStaleButtonAsync(target);
 
-    private Task ChangeFormatAsync(ChatTarget target, PromoCodePair pair, long enrollment, SubscriptionFormat format) =>
+    private Task ChangeFormatAsync(ChatTarget target, PromoGame pair, long enrollment, SubscriptionFormat format) =>
         store.ChangeFormat(target.Id, pair.Id, enrollment, format)
             ? ShowSubscriptionsAsync(target, removeOnly: false)
             : ShowStaleButtonAsync(target);
 
-    private Task ShowUnsubscribeConfirmationAsync(ChatTarget target, PromoCodePair pair, long enrollment, string back) =>
+    private Task ShowUnsubscribeConfirmationAsync(ChatTarget target, PromoGame pair, long enrollment, string back) =>
         OwnsSubscription(target, pair, enrollment)
             ? messages.MenuAsync(target, $"Отменить подписку на <b>{PairName(pair)}</b>?",
                 WithBack(back, [Button("Отписаться", FormattableString.Invariant($"confirm-delete:{pair.Id}:{enrollment}"))]))
             : ShowStaleButtonAsync(target);
 
     // Идентификаторы из старых кнопок считаются недействительными, если подписка уже удалена или заменена.
-    private bool OwnsSubscription(ChatTarget target, PromoCodePair pair, long enrollment) =>
+    private bool OwnsSubscription(ChatTarget target, PromoGame pair, long enrollment) =>
         store.GetSubscriptions(target.Id).Any(subscription => subscription.PairId == pair.Id && subscription.Id == enrollment);
 
-    private Task UnsubscribeAsync(ChatTarget target, PromoCodePair pair, long enrollment) =>
+    private Task UnsubscribeAsync(ChatTarget target, PromoGame pair, long enrollment) =>
         store.Unsubscribe(target.Id, pair.Id, enrollment)
             ? messages.MenuAsync(target, $"Подписка на <b>{PairName(pair)}</b> отменена.",
                 WithBack("subscriptions"))
@@ -242,7 +242,7 @@ internal sealed class TelegramUpdateHandler(
             ? ShowCodesAsync(target, action, pair, "menu") : ShowPairsAsync(target, action);
     }
 
-    private Task ShowCodesAsync(ChatTarget target, string action, PromoCodePair pair, string back, int page = 0)
+    private Task ShowCodesAsync(ChatTarget target, string action, PromoGame pair, string back, int page = 0)
     {
         var isGenshin = pair.Game == GameId.GenshinImpact;
         var defaultFormat = isGenshin || pair.Game == GameId.HonkaiStarRail
@@ -289,7 +289,7 @@ internal sealed class TelegramUpdateHandler(
     }
 
     private Task ShowCatalogPageAsync(
-        ChatTarget target, PromoCodePair pair, string action, InlineKeyboardButton back, int requestedPage, IReadOnlyList<string> cards)
+        ChatTarget target, PromoGame pair, string action, InlineKeyboardButton back, int requestedPage, IReadOnlyList<string> cards)
     {
         var page = Math.Min(requestedPage, cards.Count - 1);
         var navigation = new List<InlineKeyboardButton>(2);
@@ -310,7 +310,7 @@ internal sealed class TelegramUpdateHandler(
             FormattableString.Invariant($"card:{action}:{pair.Id}:{index}{(action == "new" && back.CallbackData == "menu" ? ":menu" : "")}"));
     }
 
-    private Task ShowWaitingAsync(ChatTarget target, PromoCodePair pair, InlineKeyboardButton back) =>
+    private Task ShowWaitingAsync(ChatTarget target, PromoGame pair, InlineKeyboardButton back) =>
         messages.MenuAsync(target, $"<b>{PairName(pair)}</b>\nДанные ещё не получены. Жду первой проверки источника.", Keyboard([back]));
 
     private Task ShowStaleButtonAsync(ChatTarget target) =>
@@ -339,8 +339,8 @@ internal sealed class TelegramUpdateHandler(
         timeZone.Id;
 
     private static string HourLabel(int hour) => FormattableString.Invariant($"{hour:00}:00");
-    private static string PairLabel(PromoCodePair pair) => $"{pair.GameName} × {pair.SourceName}";
-    private static string PairName(PromoCodePair pair) => TelegramCards.Escape(PairLabel(pair));
+    private static string PairLabel(PromoGame pair) => $"{pair.GameName} × {pair.SourceName}";
+    private static string PairName(PromoGame pair) => TelegramCards.Escape(PairLabel(pair));
     private static bool TryReadId(string input, out long value) =>
         long.TryParse(input, NumberStyles.None, CultureInfo.InvariantCulture, out value);
     private static string FormatLabel(SubscriptionFormat format) => format == SubscriptionFormat.Text ? "текст" : "ссылка";

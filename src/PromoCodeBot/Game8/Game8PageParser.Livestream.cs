@@ -7,9 +7,9 @@ namespace PromoCodeBot.Game8;
 
 public sealed partial class Game8PageParser
 {    private static (PromoCode[] Codes, IElement[] Blocks) ReadSpecialProgram(
-        IElement[] blocks, IElement[] codeChapters, PromoCodePair pair)
+        IElement[] blocks, IElement[] codeChapters, PromoGame pair)
     {
-        var genshin = pair.Id == PromoCodePair.GenshinImpactGame8.Id;
+        var genshin = pair.Game == GameId.GenshinImpact;
         var livestreamHeading = FindHeading(codeChapters, genshin ? "h2" : "h2, h3",
             genshin ? @"\A[0-9]+(?:\.[0-9]+)* Special Program Codes\z" : @"\AHSR [0-9]+(?:\.[0-9]+)* Livestream (?:Redeem )?Codes\z",
             "special program codes", required: false);
@@ -56,7 +56,7 @@ public sealed partial class Game8PageParser
         return (streamCodes, streamBlocks);
     }
 
-    private static PromoCode[] ReadStarRailLivestreamList(IElement[] blocks, PromoCodePair pair)
+    private static PromoCode[] ReadStarRailLivestreamList(IElement[] blocks, PromoGame pair)
     {
         var lists = blocks.Where(block => block.LocalName == "ul").ToArray();
         if (lists.Length != 1 || lists[0].Children.Length == 0)
@@ -92,9 +92,9 @@ public sealed partial class Game8PageParser
     }
 
     private static (PromoCode[] Codes, IElement[] Blocks) ReadLivestream(
-        IElement[] blocks, IElement[] codeChapters, PromoCodePair pair)
+        IElement[] blocks, IElement[] codeChapters, PromoGame pair)
     {
-        var petitPlanet = pair.Id == PromoCodePair.PetitPlanetGame8.Id;
+        var petitPlanet = pair.Game == GameId.PetitPlanet;
         var start = FindHeading(codeChapters, "h3", LivestreamHeading, "livestream codes", required: !petitPlanet);
         if (start < 0)
         {
