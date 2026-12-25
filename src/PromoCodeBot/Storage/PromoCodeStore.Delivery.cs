@@ -95,12 +95,12 @@ public sealed partial class PromoCodeStore
             SELECT q.id, q.codes FROM delivery_queue q
             JOIN subscriptions s ON s.id = q.subscription_id
             WHERE q.id IN (SELECT value FROM json_each($ids)) AND s.id = $subscription
-                AND s.chat_id = $chat AND s.pair_id = $pair AND q.kind = $kind
+                AND s.chat_id = $chat AND s.game_id = $pair AND q.kind = $kind
                 AND q.state = 'pending' AND COALESCE(q.retry_after_utc, q.available_utc) <= $now
                 AND NOT EXISTS (SELECT 1 FROM delivery_plan_jobs j WHERE j.job_id = q.id)
             ORDER BY q.available_utc, q.id;
             """, ("$ids", JsonSerializer.Serialize(group.Select(job => job.Id))), ("$subscription", first.Subscription.Id),
-            ("$chat", first.Subscription.ChatId), ("$pair", first.Subscription.PairId), ("$now", now.UtcTicks),
+            ("$chat", first.Subscription.ChatId), ("$pair", first.Subscription.GameId), ("$now", now.UtcTicks),
             ("$kind", first.Kind == DeliveryKind.Welcome ? "welcome" : "new"));
         var jobs = new List<long>();
         var plannedCodes = new List<DeliveryCode>();
@@ -118,7 +118,7 @@ public sealed partial class PromoCodeStore
             return ([], []);
         }
 
-        var current = ReadActiveDeliverableCodes(transaction, first.Subscription.PairId, now);
+        var current = ReadActiveDeliverableCodes(transaction, first.Subscription.GameId, now);
         var items = plannedCodes.Distinct().Where(current.ContainsKey)
             .Select(identity => new DeliveryItem(identity, current[identity])).ToArray();
         return (jobs, items);
@@ -128,7 +128,8 @@ public sealed partial class PromoCodeStore
         items.Length == previous.Length && items.Zip(previous).All(pair =>
             pair.First.Identity == pair.Second.Identity &&
             pair.First.Code.Rewards.SequenceEqual(pair.Second.Code.Rewards) &&
-            (pair.First.Code with { Rewards = pair.Second.Code.Rewards }) == pair.Second.Code);
+            pair.First.Code.Sources.SequenceEqual(pair.Second.Code.Sources) &&
+            (pair.First.Code with { Rewards = pair.Second.Code.Rewards, Sources = pair.Second.Code.Sources }) == pair.Second.Code);
 
     private void SavePlan(SqliteTransaction transaction, PendingDelivery first, List<long> jobs, string? payload)
     {
@@ -138,7 +139,7 @@ public sealed partial class PromoCodeStore
                 "UPDATE delivery_queue SET state = 'delivered' WHERE id IN (SELECT value FROM json_each($ids));",
                 ("$ids", JsonSerializer.Serialize(jobs)));
             finish.ExecuteNonQuery();
-            PruneBatches(transaction, first.Subscription.PairId);
+            PruneBatches(transaction, first.Subscription.GameId);
         }
         else
         {
@@ -219,7 +220,7 @@ public sealed partial class PromoCodeStore
         var now = timeProvider.GetUtcNow();
         using var command = transaction.Command(
             """
-            SELECT s.id, s.chat_id, s.pair_id, s.format, content.body, p.next_part, p.failures
+            SELECT s.id, s.chat_id, s.game_id, s.format, content.body, p.next_part, p.failures
             FROM delivery_plans p JOIN subscriptions s ON s.id = p.subscription_id
             LEFT JOIN delivery_chat_state d ON d.chat_id = s.chat_id
             JOIN delivery_payloads content ON content.id = p.payload_id
@@ -237,7 +238,7 @@ public sealed partial class PromoCodeStore
         var index = reader.GetInt32(5);
         var failures = reader.GetInt32(6);
         reader.Close();
-        var current = ReadActiveDeliverableCodes(transaction, subscription.PairId, now);
+        var current = ReadActiveDeliverableCodes(transaction, subscription.GameId, now);
         var fragments = draft.Parts[index].Where(fragment => current.ContainsKey(fragment.Identity))
             .Select(fragment => subscription.Format == SubscriptionFormat.Link ? fragment.Link : fragment.Text).ToArray();
         var html = fragments.Length > 0 ? draft.Heading + "\n\n" + string.Join("\n\n", fragments) : null;
@@ -345,8 +346,8 @@ public sealed partial class PromoCodeStore
     }
 
     private static Dictionary<DeliveryCode, PromoCode> ReadActiveDeliverableCodes(
-        SqliteTransaction transaction, string pairId, DateTimeOffset now) =>
-        ReadCurrentCodes(transaction, pairId, now)
+        SqliteTransaction transaction, string gameId, DateTimeOffset now) =>
+        ReadCurrentCodes(transaction, gameId, now)
             .Where(entry => entry.AppearanceId is not null)
             .ToDictionary(entry => new DeliveryCode(entry.Code.Key, entry.AppearanceId!.Value), entry => entry.Code);
 
@@ -360,7 +361,7 @@ public sealed partial class PromoCodeStore
             DELETE FROM delivery_plans WHERE id = $id AND next_part = $part;
             """, ("$state", state), ("$id", part.PlanId), ("$part", part.Index));
         command.ExecuteNonQuery();
-        PruneBatches(transaction, part.Subscription.PairId);
+        PruneBatches(transaction, part.Subscription.GameId);
     }
 
     private static bool IsDeliveryBlocked(SqliteTransaction transaction, long chatId)

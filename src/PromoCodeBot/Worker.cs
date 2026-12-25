@@ -6,7 +6,7 @@ namespace PromoCodeBot;
 internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoGame> configuredPairs, TimeProvider timeProvider)
     : BackgroundService
 {
-    private readonly PromoGame[] pairs = configuredPairs.ToArray();
+    private readonly PromoGame[] games = configuredPairs.ToArray();
     private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     /// <summary>Проверяет все пары по их расписанию и ждёт ближайшего срока среди них.</summary>
@@ -26,10 +26,10 @@ internal sealed class Worker(ScheduledPromoCodeCheck check, IEnumerable<PromoGam
 
     internal async Task<DateTimeOffset> RunDueChecksAsync(CancellationToken stoppingToken)
     {
-        var deadlines = new DateTimeOffset[pairs.Length];
-        for (var index = 0; index < pairs.Length; index++)
+        var deadlines = new DateTimeOffset[games.Length];
+        for (var index = 0; index < games.Length; index++)
         {
-            deadlines[index] = await check.RunIfDueAsync(pairs[index], stoppingToken);
+            deadlines[index] = await check.RunIfDueAsync(games[index], stoppingToken);
         }
 
         return deadlines.Min();

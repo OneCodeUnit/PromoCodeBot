@@ -41,7 +41,7 @@ internal sealed class ScheduledPromoCodeCheck(
         DateTimeOffset? retryAfter = null;
         var accepted = false;
         var wafChallenge = false;
-        logger.LogInformation("Requesting promo codes for {PairId} from {SourceUrl}, cycle {CycleDate}, attempt {Attempt}.",
+        logger.LogInformation("Requesting promo codes for {GameId} from {SourceUrl}, cycle {CycleDate}, attempt {Attempt}.",
             pair.Id, pair.SourceUrl, check.Date, check.Attempt);
         try
         {
@@ -69,7 +69,7 @@ internal sealed class ScheduledPromoCodeCheck(
             (latest?.FallbackRetryAfter is not { } backupDue || backupDue <= primaryFinishedAt) &&
             FallbackSource.For(pair) is { } backup)
         {
-            logger.LogWarning("Check for {PairId}, attempt {Attempt} failed: {Reason} Trying fallback {SourceUrl}.",
+            logger.LogWarning("Check for {GameId}, attempt {Attempt} failed: {Reason} Trying fallback {SourceUrl}.",
                 pair.Id, check.Attempt, failure, backup.SourceUrl);
             try
             {
@@ -82,7 +82,7 @@ internal sealed class ScheduledPromoCodeCheck(
                 stoppingToken.ThrowIfCancellationRequested();
                 var completed = schedule.CoalesceAtCompletion(pair.Id, check, receivedAt);
                 store.ApplySnapshot(pair.Id, completed.Date, completed.Attempt, result, isFallback: true, retryAfter: retryAfter);
-                logger.LogInformation("Received and parsed fallback promo codes for {PairId} from {SourceUrl}: {CodeCount} codes.",
+                logger.LogInformation("Received and parsed fallback promo codes for {GameId} from {SourceUrl}: {CodeCount} codes.",
                     pair.Id, backup.SourceUrl, result.Codes.Count);
                 return schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;
             }
@@ -102,7 +102,7 @@ internal sealed class ScheduledPromoCodeCheck(
         check = schedule.CoalesceAtCompletion(pair.Id, check, finishedAt);
         if (snapshot is not null)
         {
-            logger.LogInformation("Received and parsed promo codes for {PairId}, cycle {CycleDate}, attempt {Attempt}: {CodeCount} codes.",
+            logger.LogInformation("Received and parsed promo codes for {GameId}, cycle {CycleDate}, attempt {Attempt}: {CodeCount} codes.",
                 pair.Id, check.Date, check.Attempt, snapshot.Codes.Count);
             store.ApplySnapshot(pair.Id, check.Date, check.Attempt, snapshot, retryAfter: retryAfter);
         }
@@ -118,7 +118,7 @@ internal sealed class ScheduledPromoCodeCheck(
                     retryAt = retryAfter;
                 }
             }
-            logger.LogWarning("Promo code check for {PairId}, cycle {CycleDate}, attempt {Attempt} failed: {Reason}",
+            logger.LogWarning("Promo code check for {GameId}, cycle {CycleDate}, attempt {Attempt} failed: {Reason}",
                 pair.Id, check.Date, check.Attempt, failure);
             store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!, retryAfter, fallbackRetryAfter);
         }

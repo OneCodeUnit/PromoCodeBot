@@ -23,7 +23,7 @@ public enum DeliveryKind
     NewCodes
 }
 
-public sealed record Subscription(long Id, long ChatId, string PairId, SubscriptionFormat Format);
+public sealed record Subscription(long Id, long ChatId, string GameId, SubscriptionFormat Format);
 public sealed record SubscriptionResult(Subscription Subscription, bool Created, SubscriptionCatalogStatus CatalogStatus);
 public sealed record DeliveryCode(string Key, long AppearanceId);
 public sealed record PendingDelivery(
@@ -33,21 +33,21 @@ public sealed record HourlyDeliveryGroup(Subscription Subscription, IReadOnlyLis
 public sealed partial class PromoCodeStore
 {
     /// <summary>Создаёт подписку и ставит приветственную отправку в очередь в рамках одной транзакции.</summary>
-    public SubscriptionResult Subscribe(long chatId, string pairId, SubscriptionFormat format)
+    public SubscriptionResult Subscribe(long chatId, string gameId, SubscriptionFormat format)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         using var insert = transaction.Command(
             """
-            INSERT INTO subscriptions (chat_id, pair_id, format) VALUES ($chat, $pair, $format)
-            ON CONFLICT (chat_id, pair_id) DO NOTHING;
-            """, ("$chat", chatId), ("$pair", pairId), ("$format", StoreFormat(format)));
+            INSERT INTO subscriptions (chat_id, game_id, format) VALUES ($chat, $pair, $format)
+            ON CONFLICT (chat_id, game_id) DO NOTHING;
+            """, ("$chat", chatId), ("$pair", gameId), ("$format", StoreFormat(format)));
         var created = insert.ExecuteNonQuery() == 1;
-        var subscription = ReadSubscriptions(transaction, chatId, pairId).Single();
+        var subscription = ReadSubscriptions(transaction, chatId, gameId).Single();
 
         var now = timeProvider.GetUtcNow();
-        var (lastSuccess, _) = ReadCatalogMetadata(transaction, pairId);
-        var codes = ReadCurrentCodes(transaction, pairId, now)
+        var (lastSuccess, _) = ReadCatalogMetadata(transaction, gameId);
+        var codes = ReadCurrentCodes(transaction, gameId, now)
             .Select(entry => new DeliveryCode(entry.Code.Key, entry.AppearanceId ??
                 throw new InvalidDataException($"No appearance batch for active code {entry.Code.Key}."))).ToArray();
         if (created && codes.Length > 0 && !IsDeliveryBlocked(transaction, chatId))
@@ -75,30 +75,30 @@ public sealed partial class PromoCodeStore
     }
 
     /// <summary>Меняет формат конкретной подписки только при совпадении чата, пары и её идентификатора.</summary>
-    public bool ChangeFormat(long chatId, string pairId, long subscriptionId, SubscriptionFormat format)
+    public bool ChangeFormat(long chatId, string gameId, long subscriptionId, SubscriptionFormat format)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         using var command = transaction.Command(
-            "UPDATE subscriptions SET format = $format WHERE chat_id = $chat AND pair_id = $pair AND id = $id;",
-            ("$format", StoreFormat(format)), ("$chat", chatId), ("$pair", pairId), ("$id", subscriptionId));
+            "UPDATE subscriptions SET format = $format WHERE chat_id = $chat AND game_id = $pair AND id = $id;",
+            ("$format", StoreFormat(format)), ("$chat", chatId), ("$pair", gameId), ("$id", subscriptionId));
         var changed = command.ExecuteNonQuery() == 1;
         transaction.Commit();
         return changed;
     }
 
     /// <summary>Удаляет указанную подписку; связанные задания доставки удаляются ограничениями базы данных.</summary>
-    public bool Unsubscribe(long chatId, string pairId, long subscriptionId)
+    public bool Unsubscribe(long chatId, string gameId, long subscriptionId)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
         using var command = transaction.Command(
-            "DELETE FROM subscriptions WHERE chat_id = $chat AND pair_id = $pair AND id = $id;",
-            ("$chat", chatId), ("$pair", pairId), ("$id", subscriptionId));
+            "DELETE FROM subscriptions WHERE chat_id = $chat AND game_id = $pair AND id = $id;",
+            ("$chat", chatId), ("$pair", gameId), ("$id", subscriptionId));
         var removed = command.ExecuteNonQuery() == 1;
         if (removed)
         {
-            PruneBatches(transaction, pairId);
+            PruneBatches(transaction, gameId);
         }
 
         transaction.Commit();
@@ -121,7 +121,7 @@ public sealed partial class PromoCodeStore
 
         foreach (var subscription in subscriptions)
         {
-            PruneBatches(transaction, subscription.PairId);
+            PruneBatches(transaction, subscription.GameId);
         }
 
         transaction.Commit();
@@ -176,7 +176,7 @@ public sealed partial class PromoCodeStore
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = transaction.Command(
             $"""
-            SELECT s.id, s.chat_id, s.pair_id, s.format, q.id, q.kind, q.batch_id, q.part_number, q.codes
+            SELECT s.id, s.chat_id, s.game_id, s.format, q.id, q.kind, q.batch_id, q.part_number, q.codes
             FROM delivery_queue q JOIN subscriptions s ON s.id = q.subscription_id
             WHERE q.state = 'pending' AND {lane} AND {due} <= $through {page}
                 AND NOT EXISTS (SELECT 1 FROM delivery_plan_jobs j WHERE j.job_id = q.id)
@@ -199,13 +199,13 @@ public sealed partial class PromoCodeStore
         return deliveries;
     }
 
-    private static List<Subscription> ReadSubscriptions(SqliteTransaction transaction, long chatId, string? pairId = null)
+    private static List<Subscription> ReadSubscriptions(SqliteTransaction transaction, long chatId, string? gameId = null)
     {
         using var command = transaction.Command(
             """
-            SELECT id, chat_id, pair_id, format FROM subscriptions
-            WHERE chat_id = $chat AND ($pair IS NULL OR pair_id = $pair) ORDER BY pair_id;
-            """, ("$chat", chatId), ("$pair", pairId));
+            SELECT id, chat_id, game_id, format FROM subscriptions
+            WHERE chat_id = $chat AND ($pair IS NULL OR game_id = $pair) ORDER BY game_id;
+            """, ("$chat", chatId), ("$pair", gameId));
         using var reader = command.ExecuteReader();
         var subscriptions = new List<Subscription>();
         while (reader.Read())
@@ -232,28 +232,28 @@ public sealed partial class PromoCodeStore
     {
         using var command = transaction.Command(
             """
-            INSERT INTO delivery_queue (pair_id, subscription_id, kind, part_number, codes, state, available_utc)
+            INSERT INTO delivery_queue (game_id, subscription_id, kind, part_number, codes, state, available_utc)
             VALUES ($pair, $subscription, 'welcome', 1, $codes, 'pending', $now);
-            """, ("$pair", subscription.PairId), ("$subscription", subscription.Id),
+            """, ("$pair", subscription.GameId), ("$subscription", subscription.Id),
             ("$codes", JsonSerializer.Serialize(codes, StoredJson)), ("$now", now.UtcTicks));
         command.ExecuteNonQuery();
     }
 
     private int EnqueueBatch(
-        SqliteTransaction transaction, string pairId, long id, DateTimeOffset now, DeliveryCode[] codes)
+        SqliteTransaction transaction, string gameId, long id, DateTimeOffset now, DeliveryCode[] codes)
     {
         var dueByHour = Enumerable.Range(0, 24).Select(hour => NotificationDueAt(now, hour).UtcTicks);
         using var insert = transaction.Command(
             """
-            INSERT INTO delivery_queue (pair_id, subscription_id, kind, batch_id, part_number, codes, state, available_utc, hourly)
-            SELECT s.pair_id, s.id, 'new', $batch, 1, $codes, 'pending',
+            INSERT INTO delivery_queue (game_id, subscription_id, kind, batch_id, part_number, codes, state, available_utc, hourly)
+            SELECT s.game_id, s.id, 'new', $batch, 1, $codes, 'pending',
                    COALESCE(json_extract($due, '$[' || h.local_hour || ']'), $now), h.local_hour IS NOT NULL
             FROM subscriptions s LEFT JOIN notification_hours h ON h.chat_id = s.chat_id
-            WHERE s.pair_id = $pair
+            WHERE s.game_id = $pair
                 AND NOT EXISTS (SELECT 1 FROM delivery_chat_state d WHERE d.chat_id = s.chat_id AND d.blocked = 1)
             ORDER BY s.id;
             """, ("$batch", id), ("$codes", JsonSerializer.Serialize(codes, StoredJson)),
-            ("$pair", pairId), ("$due", JsonSerializer.Serialize(dueByHour)), ("$now", now.UtcTicks));
+            ("$pair", gameId), ("$due", JsonSerializer.Serialize(dueByHour)), ("$now", now.UtcTicks));
         return insert.ExecuteNonQuery();
     }
 

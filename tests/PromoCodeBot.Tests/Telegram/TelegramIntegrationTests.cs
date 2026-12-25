@@ -51,9 +51,9 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
             SourceUrl = new Uri("https://source.example/zzz")
         };
         new SqliteDatabase(path, DatabaseKey).Initialize(Moscow, other);
-        var pairs = new[] { Pair, PetitPlanet, other };
+        var games = new[] { Pair, PetitPlanet, other };
         var messages = new TelegramMessages(bot);
-        var handler = new TelegramUpdateHandler(bot, messages, store, pairs, Moscow);
+        var handler = new TelegramUpdateHandler(bot, messages, store, games, Moscow);
         Apply(Code("SAME"));
         (string Name, string Label)[] rewards =
         [
@@ -100,7 +100,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
         }
 
         using var delivery = new TelegramDeliveryWorker(store, new HourlyNotificationQueue(store, clock, Moscow),
-            messages, pairs, clock, NullLogger<TelegramDeliveryWorker>.Instance);
+            messages, games, clock, NullLogger<TelegramDeliveryWorker>.Instance);
         await DrainDeliveriesAsync(delivery, TestContext.Current.CancellationToken);
 
         var welcomes = api.Calls.Where(call => call.Method == "sendMessage").Select(Text).ToArray();
@@ -177,14 +177,14 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
         await Command("/unsubscribe");
         await Callback(ButtonData(api.Last("sendMessage"), "Petit Planet × Game8"));
         await Callback(ButtonData(api.Last("editMessageText"), "Отписаться"));
-        Assert.Equal(Pair.Id, Assert.Single(store.GetSubscriptions(Owner)).PairId);
+        Assert.Equal(Pair.Id, Assert.Single(store.GetSubscriptions(Owner)).GameId);
         Assert.Equal(18, store.GetNotificationHour(Owner));
 
         Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([Code("ZZZNEW")], null)));
         var groups = store.GetDueHourlyDeliveries(clock.Now.AddDays(1));
         var ownerGroup = Assert.Single(groups);
         Assert.Equal(Owner, ownerGroup.Subscription.ChatId);
-        Assert.Equal(Pair.Id, ownerGroup.Subscription.PairId);
+        Assert.Equal(Pair.Id, ownerGroup.Subscription.GameId);
         clock.Now = clock.Now.AddDays(1);
         await delivery.PlanHourlyGroupAsync(ownerGroup, token);
         var newStart = api.Calls.Count;

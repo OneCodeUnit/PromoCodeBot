@@ -24,7 +24,7 @@ public sealed partial class SqliteDatabase
     }
 
     /// <summary>Проверяет шифр, затем применяет миграции и регистрирует источники в одной транзакции.</summary>
-    public void Initialize(TimeZoneInfo timeZone, params PromoGame[] pairs)
+    public void Initialize(TimeZoneInfo timeZone, params PromoGame[] games)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var connection = Open();
@@ -59,18 +59,11 @@ public sealed partial class SqliteDatabase
             setVersion.ExecuteNonQuery();
         }
 
-        foreach (var pair in pairs)
+        foreach (var pair in games)
         {
-            ValidateSourceId(pair.SourceId);
-            using var register = transaction.Command(
-                """
-                INSERT INTO pairs (id, source_id) VALUES ($pair, $source)
-                ON CONFLICT (id) DO UPDATE SET source_id = excluded.source_id WHERE pairs.source_id = excluded.source_id;
-                """, ("$pair", pair.Id), ("$source", pair.SourceId));
-            if (register.ExecuteNonQuery() != 1)
-            {
-                throw new InvalidDataException($"Pair '{pair.Id}' is already registered for another source.");
-            }
+            using var register = transaction.Command("INSERT INTO games (id) VALUES ($id) ON CONFLICT DO NOTHING;",
+                ("$id", pair.Id));
+            register.ExecuteNonQuery();
         }
 
         SqlMigration("Game8Archive")(transaction, timeZone);

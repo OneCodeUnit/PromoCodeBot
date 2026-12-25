@@ -15,7 +15,7 @@ internal sealed class TelegramDeliveryWorker(
 {
     private static readonly TimeSpan GlobalInterval = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan ChatInterval = TimeSpan.FromSeconds(1);
-    private readonly Dictionary<string, PromoGame> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
+    private readonly Dictionary<string, PromoGame> games = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
     private DateTimeOffset nextGlobalSend = DateTimeOffset.MinValue;
     private DateTimeOffset? nextImmediateScan = DateTimeOffset.MinValue;
 
@@ -81,7 +81,7 @@ internal sealed class TelegramDeliveryWorker(
             return now;
         }
 
-        if (!pairs.TryGetValue(part.Subscription.PairId, out var pair))
+        if (!games.TryGetValue(part.Subscription.GameId, out var pair))
         {
             store.CancelDeliveryPlan(part, now);
             return now;
@@ -97,7 +97,7 @@ internal sealed class TelegramDeliveryWorker(
         {
             await messages.SendTextAsync(part.Subscription.ChatId, TelegramCards.PrepareSavedHtml(pair, part.Html), token);
             var sentAt = RecordAttempt();
-            logger.LogInformation("Telegram sent promo code notification {PlanId}, part {Part}/{PartCount}, for {PairId}.",
+            logger.LogInformation("Telegram sent promo code notification {PlanId}, part {Part}/{PartCount}, for {GameId}.",
                 part.PlanId, part.Index + 1, part.Count, pair.Id);
             store.CompleteDeliveryPart(part, sentAt + ChatInterval);
         }
@@ -105,7 +105,7 @@ internal sealed class TelegramDeliveryWorker(
         {
             RecordAttempt();
             var blocked = store.BlockDeliveries(part.Subscription);
-            logger.LogWarning("Telegram refused promo code notification {PlanId} for {PairId} (403). Deliveries blocked: {Blocked}.",
+            logger.LogWarning("Telegram refused promo code notification {PlanId} for {GameId} (403). Deliveries blocked: {Blocked}.",
                 part.PlanId, pair.Id, blocked);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode is 429 or 401)
@@ -114,14 +114,14 @@ internal sealed class TelegramDeliveryWorker(
             var seconds = exception.ErrorCode == 429 ? Math.Max(1, exception.Parameters?.RetryAfter ?? 30) : 60;
             var retryAt = attemptedAt.AddSeconds(seconds);
             store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval, global: true);
-            logger.LogWarning("Telegram deferred promo code notification {PlanId} for {PairId} until {RetryAt:O} (API status {Status}).",
+            logger.LogWarning("Telegram deferred promo code notification {PlanId} for {GameId} until {RetryAt:O} (API status {Status}).",
                 part.PlanId, pair.Id, retryAt, exception.ErrorCode);
         }
         catch (ApiRequestException exception) when (exception.ErrorCode is >= 400 and < 500)
         {
             var attemptedAt = RecordAttempt();
             store.CompleteDeliveryPart(part, attemptedAt + ChatInterval, rejected: true);
-            logger.LogWarning("Telegram rejected part {Part} of notification {PlanId} for {PairId} (API status {Status}).",
+            logger.LogWarning("Telegram rejected part {Part} of notification {PlanId} for {GameId} (API status {Status}).",
                 part.Index + 1, part.PlanId, pair.Id, exception.ErrorCode);
         }
         catch (Exception exception) when (!token.IsCancellationRequested &&
@@ -131,7 +131,7 @@ internal sealed class TelegramDeliveryWorker(
             var seconds = Math.Min(300, 5 * (1 << Math.Min(part.Failures, 6)));
             var retryAt = attemptedAt.AddSeconds(seconds);
             store.RetryDeliveryPart(part, retryAt, attemptedAt + ChatInterval);
-            logger.LogWarning("Telegram delivery outcome uncertain for plan {PlanId}, part {Part}, {PairId}. Retry at {RetryAt:O} may duplicate the message after {Failure}.",
+            logger.LogWarning("Telegram delivery outcome uncertain for plan {PlanId}, part {Part}, {GameId}. Retry at {RetryAt:O} may duplicate the message after {Failure}.",
                 part.PlanId, part.Index + 1, pair.Id, retryAt, TelegramApiClient.DescribeFailure(exception));
         }
 
@@ -145,7 +145,7 @@ internal sealed class TelegramDeliveryWorker(
             return;
         }
 
-        if (pairs.TryGetValue(jobs[0].Subscription.PairId, out var pair))
+        if (games.TryGetValue(jobs[0].Subscription.GameId, out var pair))
         {
             store.PlanDelivery(jobs, (kind, items) => TelegramCards.Plan(pair, kind, items));
         }

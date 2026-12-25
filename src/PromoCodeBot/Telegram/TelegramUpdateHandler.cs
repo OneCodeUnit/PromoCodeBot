@@ -18,7 +18,7 @@ internal sealed class TelegramUpdateHandler(
     TimeZoneInfo timeZone)
 {
     private const string ConfirmDataDeletion = "confirm-delete-data";
-    private readonly Dictionary<string, PromoGame> pairs = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
+    private readonly Dictionary<string, PromoGame> games = configuredPairs.ToDictionary(pair => pair.Id, StringComparer.Ordinal);
 
     /// <summary>Обрабатывает команды, текст и нажатия кнопок, проверяя входные данные и владельца подписки.</summary>
     public async Task HandleAsync(Update update, string? botUsername, CancellationToken cancellationToken)
@@ -72,27 +72,27 @@ internal sealed class TelegramUpdateHandler(
         ["hour", var hour, ..] when (fields.Length == 2 || fields is [_, _, "subscriptions"]) &&
             (hour == "now" || (TryReadId(hour, out var value) && value <= 23)) =>
             SetNotificationHourAsync(target, hour == "now" ? null : int.Parse(hour, CultureInfo.InvariantCulture), ParentMenu(fields)),
-        ["game", "subscribe" or "subscribe-list" or "codes" or "new", var id] when pairs.ContainsKey(id) =>
+        ["game", "subscribe" or "subscribe-list" or "codes" or "new", var id] when games.ContainsKey(id) =>
             ShowPairsAsync(target, fields[1]),
-        ["pair", "subscribe" or "subscribe-list", var id] when pairs.TryGetValue(id, out var pair) =>
+        ["pair", "subscribe" or "subscribe-list", var id] when games.TryGetValue(id, out var pair) =>
             ShowSignupFormatAsync(target, pair, fields[1]),
-        ["pair", "codes" or "new", var id] when pairs.TryGetValue(id, out var pair) =>
+        ["pair", "codes" or "new", var id] when games.TryGetValue(id, out var pair) =>
             ShowCodesAsync(target, fields[1], pair, fields[1]),
         ["card", "codes" or "new", var id, var page, ..]
-            when (fields.Length == 4 || fields is [_, _, _, _, "menu"]) && pairs.TryGetValue(id, out var pair) &&
+            when (fields.Length == 4 || fields is [_, _, _, _, "menu"]) && games.TryGetValue(id, out var pair) &&
                 int.TryParse(page, NumberStyles.None, CultureInfo.InvariantCulture, out var index) =>
             ShowCodesAsync(target, fields[1], pair, fields.Length == 5 ? "menu" : fields[1], index),
-        ["signup" or "signup-list", var id, "text" or "link"] when pairs.TryGetValue(id, out var pair) =>
+        ["signup" or "signup-list", var id, "text" or "link"] when games.TryGetValue(id, out var pair) =>
             ShowConfirmationAsync(target, pair, ParseFormat(fields[2]), fields[0] == "signup-list" ? "subscribe-list" : "subscribe"),
-        ["confirm", var id, "text" or "link"] when pairs.TryGetValue(id, out var pair) =>
+        ["confirm", var id, "text" or "link"] when games.TryGetValue(id, out var pair) =>
             ConfirmAsync(target, pair, ParseFormat(fields[2])),
-        ["format", var id, var subscriptionId] when pairs.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
+        ["format", var id, var subscriptionId] when games.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
             ShowFormatChangeAsync(target, pair, enrollment),
-        ["set", var id, var subscriptionId, "text" or "link"] when pairs.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
+        ["set", var id, var subscriptionId, "text" or "link"] when games.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
             ChangeFormatAsync(target, pair, enrollment, ParseFormat(fields[3])),
-        ["delete" or "delete-list", var id, var subscriptionId] when pairs.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
+        ["delete" or "delete-list", var id, var subscriptionId] when games.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
             ShowUnsubscribeConfirmationAsync(target, pair, enrollment, fields[0] == "delete-list" ? "unsubscribe" : "subscriptions"),
-        ["confirm-delete", var id, var subscriptionId] when pairs.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
+        ["confirm-delete", var id, var subscriptionId] when games.TryGetValue(id, out var pair) && TryReadId(subscriptionId, out var enrollment) =>
             UnsubscribeAsync(target, pair, enrollment),
         ["delete-data"] => ShowDataDeletionConfirmationAsync(target),
         [ConfirmDataDeletion] => DeleteChatDataAsync(target),
@@ -114,7 +114,7 @@ internal sealed class TelegramUpdateHandler(
 
     private Task ShowPairsAsync(ChatTarget target, string action) =>
         messages.MenuAsync(target, "Выберите игру и источник.",
-            WithBack(action == "subscribe-list" ? "subscriptions" : "menu", pairs.Values
+            WithBack(action == "subscribe-list" ? "subscriptions" : "menu", games.Values
                 .Select(pair => new[] { Button(PairLabel(pair), $"pair:{action}:{pair.Id}") }).ToArray()));
 
     private Task ShowSignupFormatAsync(ChatTarget target, PromoGame pair, string action) =>
@@ -149,7 +149,7 @@ internal sealed class TelegramUpdateHandler(
 
     private Task ShowSubscriptionsAsync(ChatTarget target, bool removeOnly)
     {
-        var subscriptions = store.GetSubscriptions(target.Id).Where(subscription => pairs.ContainsKey(subscription.PairId)).ToArray();
+        var subscriptions = store.GetSubscriptions(target.Id).Where(subscription => games.ContainsKey(subscription.GameId)).ToArray();
         var rows = new List<InlineKeyboardButton[]>();
         if (subscriptions.Length == 0)
         {
@@ -157,7 +157,7 @@ internal sealed class TelegramUpdateHandler(
         }
         foreach (var subscription in subscriptions)
         {
-            var pair = pairs[subscription.PairId];
+            var pair = games[subscription.GameId];
             var id = FormattableString.Invariant($"{pair.Id}:{subscription.Id}");
             rows.Add(removeOnly
                 ? [Button(PairLabel(pair), $"delete-list:{id}")]
@@ -175,7 +175,7 @@ internal sealed class TelegramUpdateHandler(
 
         var header = subscriptions.Length == 0 ? "Активных подписок пока нет." :
             removeOnly ? "Выберите подписку для отмены." : "<b>Мои подписки</b>";
-        var lines = subscriptions.Select(subscription => $"{PairName(pairs[subscription.PairId])} ({FormatLabel(subscription.Format)})");
+        var lines = subscriptions.Select(subscription => $"{PairName(games[subscription.GameId])} ({FormatLabel(subscription.Format)})");
         return messages.MenuAsync(target, string.Join("\n", lines.Prepend(header)), WithBack("menu", rows.ToArray()));
     }
 
@@ -209,7 +209,7 @@ internal sealed class TelegramUpdateHandler(
 
     // Идентификаторы из старых кнопок считаются недействительными, если подписка уже удалена или заменена.
     private bool OwnsSubscription(ChatTarget target, PromoGame pair, long enrollment) =>
-        store.GetSubscriptions(target.Id).Any(subscription => subscription.PairId == pair.Id && subscription.Id == enrollment);
+        store.GetSubscriptions(target.Id).Any(subscription => subscription.GameId == pair.Id && subscription.Id == enrollment);
 
     private Task UnsubscribeAsync(ChatTarget target, PromoGame pair, long enrollment) =>
         store.Unsubscribe(target.Id, pair.Id, enrollment)
@@ -238,7 +238,7 @@ internal sealed class TelegramUpdateHandler(
     private Task OpenCodesAsync(ChatTarget target, string action)
     {
         var subscriptions = store.GetSubscriptions(target.Id);
-        return pairs.Count == 1 && subscriptions is [var subscription] && pairs.TryGetValue(subscription.PairId, out var pair)
+        return games.Count == 1 && subscriptions is [var subscription] && games.TryGetValue(subscription.GameId, out var pair)
             ? ShowCodesAsync(target, action, pair, "menu") : ShowPairsAsync(target, action);
     }
 
@@ -249,7 +249,7 @@ internal sealed class TelegramUpdateHandler(
             ? SubscriptionFormat.Link : SubscriptionFormat.Text;
         var format = isGenshin && action == "codes"
             ? SubscriptionFormat.Link
-            : store.GetSubscriptions(target.Id).FirstOrDefault(subscription => subscription.PairId == pair.Id)?.Format
+            : store.GetSubscriptions(target.Id).FirstOrDefault(subscription => subscription.GameId == pair.Id)?.Format
                 ?? defaultFormat;
         var name = PairLabel(pair);
         var backButton = action == "codes" ? Button("В главное меню", "menu") : Button("Назад", back);

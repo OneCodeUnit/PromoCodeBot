@@ -9,7 +9,7 @@ namespace PromoCodeBot.Tests;
 public sealed class PromoCodeStoreTests : IDisposable
 {
     private const string DatabaseKey = "promocodebot-store-test-key";
-    private const string Pair = "zzz-game8";
+    private const string Pair = "zzz";
     private const string OtherPair = "other-game8";
     private const long Chat = 9_000_000_001;
     private const long OtherChat = 9_000_000_002;
@@ -299,9 +299,8 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(store.ApplySnapshot(OtherSource.Id, AdvanceDay(), 1, Snapshot()));
         Assert.Empty(store.GetCatalog(OtherSource.Id).ActiveCodes);
         Assert.Equal(3L, ReadScalar("SELECT count(*) FROM promo_codes WHERE code_key = 'SAME';"));
-        Assert.Equal(OtherSource.Id, ReadScalar("SELECT pair_id FROM promo_codes WHERE declared_expired = 1 AND code_key = 'SAME';"));
+        Assert.Equal(OtherSource.Id, ReadScalar("SELECT game_id FROM promo_codes WHERE declared_expired = 1 AND code_key = 'SAME';"));
         Assert.Equal(120, Assert.Single(Assert.Single(store.GetCatalog(Pair).ActiveCodes).Rewards).Quantity);
-        Assert.Throws<InvalidDataException>(() => database.Initialize(Moscow, Game8 with { SourceId = OtherSource.SourceId }));
     }
 
     [Fact]
@@ -326,7 +325,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         database.Initialize(Moscow, Game8, OtherGame);
 
-        Assert.Equal(12L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(13L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name = 'current_codes';"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM promo_codes WHERE declared_expired = 0;"));
         Assert.Equal("ALPHA", Assert.Single(store.GetCatalog(Pair).ActiveCodes).Key);
@@ -380,7 +379,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(planPart, reopened.GetDeliveryPart(savedPlan.Id));
         Assert.Equal(check, reopened.GetLatestCheck(Pair));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
-        Assert.Equal(12L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(13L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar("SELECT count(*) FROM sqlite_schema WHERE name GLOB 'codes_*';"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
     }
@@ -411,7 +410,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, PetitPlanet);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(12L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(13L, ReadScalar("PRAGMA user_version;"));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM pragma_table_info('promo_codes') WHERE name = 'source_date_added' AND [notnull] = 0;"));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
         Assert.Equal("02-29", Assert.Single(reopened.GetCatalog(PetitPlanet.Id).ActiveCodes).SourceDateAdded);
@@ -507,7 +506,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         using var connection = database.Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            UPDATE promo_codes SET rewards = $rewards WHERE pair_id = $pair AND code_key = 'ALPHA';
+            UPDATE promo_codes SET rewards = $rewards WHERE game_id = $pair AND code_key = 'ALPHA';
             """;
         command.Parameters.AddWithValue("$pair", Pair);
         command.Parameters.AddWithValue("$rewards", """
@@ -520,7 +519,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(new Uri("https://example.test/reward.png"), reward.ImageUrl);
 
         Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("ALPHA"))));
-        command.CommandText = "SELECT rewards FROM promo_codes WHERE pair_id = $pair AND code_key = 'ALPHA';";
+        command.CommandText = "SELECT rewards FROM promo_codes WHERE game_id = $pair AND code_key = 'ALPHA';";
         var stored = Assert.IsType<string>(command.ExecuteScalar());
         Assert.DoesNotContain("\"Url\"", stored);
         Assert.Contains("\"ImageUrl\"", stored);
@@ -680,7 +679,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         foreach (var (pair, count, key) in new[] { (Game8, 80, "ZZZ25ROWBY"), (PetitPlanet, 1, "8BPTGJZNWM8Z"),
                      (genshin, 215, "genshin0928a"), (starRail, 235, "POMPOMPOWER") })
         {
-            Assert.Equal((long)count, ReadScalar($"SELECT count(*) FROM promo_codes WHERE pair_id = '{pair.Id}' AND declared_expired = 1;"));
+            Assert.Equal((long)count, ReadScalar($"SELECT count(*) FROM promo_codes WHERE game_id = '{pair.Id}' AND declared_expired = 1;"));
             store.Subscribe(Chat, pair.Id, SubscriptionFormat.Link);
             Assert.True(store.ApplySnapshot(pair.Id, day, 3, Snapshot(Code(key), Code("FRESH")), isFallback: true));
             Assert.Equal("FRESH", Assert.Single(store.GetCatalog(pair.Id).ActiveCodes).Key);
@@ -703,6 +702,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         store.PlanDelivery(store.GetDueImmediateDeliveries(1), (kind, items) => TelegramCards.Plan(Game8, kind, items));
         var plan = Assert.IsType<DeliverySlot>(store.GetNextDeliveryPlan());
         Assert.Contains("HOLLOWRUN33", store.GetDeliveryPart(plan.Id)!.Html);
+        RestoreVersionTwelve();
         ReadScalar("""
             DELETE FROM promo_codes WHERE code_key = 'REMOVED';
             DROP INDEX current_promo_codes;
@@ -714,7 +714,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         upgraded.Initialize(Moscow, Game8, PetitPlanet);
         upgraded.Initialize(Moscow, Game8, PetitPlanet);
         var reopened = new PromoCodeStore(upgraded, clock, Moscow);
-        Assert.Equal(12L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(13L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal("LIVE", Assert.Single(reopened.GetCatalog(Pair).ActiveCodes).Key);
         Assert.Equal("INKSHIFT33", Assert.Single(reopened.GetCatalog(PetitPlanet.Id).ActiveCodes).Key);
@@ -773,6 +773,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var retryAt = clock.Now.AddHours(1);
         Assert.True(store.RecordCheckFailure(Pair, nextDay, 1, retryAt, "Game8 returned HTTP 202.", retryAfter: retryAt));
         Assert.False(store.RecordCheckFailure(Pair, nextDay, 1, retryAt.AddHours(1), "Stale failure"));
+        RestoreVersionTwelve();
         ReadScalar("""
             ALTER TABLE checks DROP COLUMN fallback_retry_after_utc;
             PRAGMA user_version = 10;
@@ -782,7 +783,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         reopenedDatabase.Initialize(Moscow, Game8, OtherGame);
         var reopened = new PromoCodeStore(reopenedDatabase, clock, Moscow);
 
-        Assert.Equal(12L, ReadScalar("PRAGMA user_version;"));
+        Assert.Equal(13L, ReadScalar("PRAGMA user_version;"));
         Assert.Null(ReadScalar("PRAGMA foreign_key_check;"));
         Assert.Equal(SubscriptionFormat.Link, Assert.Single(reopened.GetSubscriptions(Chat)).Format);
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
@@ -905,8 +906,26 @@ public sealed class PromoCodeStoreTests : IDisposable
         return command.ExecuteScalar();
     }
 
+    private void RestoreVersionTwelve()
+    {
+        ReadScalar("""
+            DROP TABLE source_checks;
+            ALTER TABLE promo_codes DROP COLUMN sources;
+            ALTER TABLE games RENAME TO pairs;
+            ALTER TABLE pairs ADD COLUMN source_id TEXT NOT NULL DEFAULT 'game8';
+            UPDATE pairs SET source_id = 'source2' WHERE id = 'zzz-source2';
+            ALTER TABLE promo_codes RENAME COLUMN game_id TO pair_id;
+            ALTER TABLE subscriptions RENAME COLUMN game_id TO pair_id;
+            ALTER TABLE batches RENAME COLUMN game_id TO pair_id;
+            ALTER TABLE checks RENAME COLUMN game_id TO pair_id;
+            ALTER TABLE delivery_queue RENAME COLUMN game_id TO pair_id;
+            PRAGMA user_version = 12;
+            """);
+    }
+
     private void RestoreVersionSevenCatalog(params string[] sources)
     {
+        RestoreVersionTwelve();
         ReadScalar("CREATE UNIQUE INDEX pair_source ON pairs (id, source_id);");
         foreach (var source in sources)
         {
@@ -1019,7 +1038,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         ReadScalar($"""
             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < {count})
-            INSERT INTO subscriptions (chat_id, pair_id, format) SELECT i, 'zzz-game8', 'text' FROM n;
+            INSERT INTO subscriptions (chat_id, game_id, format) SELECT i, 'zzz', 'text' FROM n;
             INSERT INTO delivery_payloads(id, body) VALUES(1, '[]');
             INSERT INTO delivery_plans(subscription_id, payload_id, next_attempt_utc) SELECT id, 1, 1 FROM subscriptions;
             """);
@@ -1077,7 +1096,7 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         ReadScalar("""
             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 130)
-            INSERT INTO subscriptions (chat_id, pair_id, format) SELECT i, 'zzz-game8', 'text' FROM n;
+            INSERT INTO subscriptions (chat_id, game_id, format) SELECT i, 'zzz', 'text' FROM n;
             INSERT INTO notification_hours SELECT chat_id, 4 FROM subscriptions;
             """);
         store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA")));

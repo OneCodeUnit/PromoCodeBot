@@ -67,7 +67,7 @@ public sealed class LegacyDatabaseMigrationTests : IDisposable
         var clock = new TimerClock(new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero));
         var reopenedDatabase = new SqliteDatabase(DatabasePath, FixtureKey);
         var store = new PromoCodeStore(reopenedDatabase, clock, Moscow);
-        Assert.Equal(12L, ReadScalar(reopenedDatabase, "PRAGMA user_version;"));
+        Assert.Equal(13L, ReadScalar(reopenedDatabase, "PRAGMA user_version;"));
         Assert.Equal(0L, ReadScalar(reopenedDatabase, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'codes_game8';"));
         Assert.Null(ReadScalar(reopenedDatabase, "PRAGMA foreign_key_check;"));
         Assert.Equal(seed, reopenedDatabase.ReadScheduleSeed());
@@ -87,12 +87,12 @@ public sealed class LegacyDatabaseMigrationTests : IDisposable
         var plan = Assert.IsType<DeliverySlot>(store.GetNextDeliveryPlan());
         var savedPart = Assert.IsType<DeliveryPart>(store.GetDeliveryPart(plan.Id));
         Assert.Equal(101L, savedPart.Subscription.ChatId);
-        Assert.Equal(Zzz.Id, savedPart.Subscription.PairId);
+        Assert.Equal(Zzz.Id, savedPart.Subscription.GameId);
         Assert.Contains("<code>SAME</code>", savedPart.Html);
         var welcome = Assert.Single(store.GetDueImmediateDeliveries(10));
         Assert.Equal(DeliveryKind.Welcome, welcome.Kind);
         Assert.Equal(202L, welcome.Subscription.ChatId);
-        Assert.Equal(Planet.Id, welcome.Subscription.PairId);
+        Assert.Equal(Planet.Id, welcome.Subscription.GameId);
         Assert.Equal(SubscriptionFormat.Link, welcome.Subscription.Format);
         Assert.Equal("SAME", Assert.Single(welcome.Codes).Key);
     }

@@ -124,6 +124,7 @@ public sealed partial class SqliteDatabase
         SqlMigration("009_SharedPayloads"),
         SqlMigration("010_CheckRetryAfter"),
         SqlMigration("011_FallbackRetryAfter"),
-        SqlMigration("012_CodeHistory")
+        SqlMigration("012_CodeHistory"),
+        SqlMigration("013_Games")
     ];
 }

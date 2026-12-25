@@ -19,15 +19,15 @@ public sealed partial class PromoCodeStore(
     SqliteDatabase database, TimeProvider timeProvider, TimeZoneInfo timeZone, ILogger<PromoCodeStore>? logger = null)
 {
     /// <summary>Возвращает последний сохранённый результат проверки источника.</summary>
-    public CheckCycle? GetLatestCheck(string pairId)
+    public CheckCycle? GetLatestCheck(string gameId)
     {
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
-        return ReadLatestCheck(transaction, pairId);
+        return ReadLatestCheck(transaction, gameId);
     }
 
     /// <summary>Сохраняет сбой попытки и время повтора, если запись не вытеснена более новой попыткой.</summary>
-    public bool RecordCheckFailure(string pairId, DateOnly cycle, int attempt, DateTimeOffset? nextAttemptAt, string diagnostic,
+    public bool RecordCheckFailure(string gameId, DateOnly cycle, int attempt, DateTimeOffset? nextAttemptAt, string diagnostic,
         DateTimeOffset? retryAfter = null, DateTimeOffset? fallbackRetryAfter = null)
     {
         ValidateAttempt(attempt);
@@ -38,30 +38,30 @@ public sealed partial class PromoCodeStore(
 
         using var connection = database.Open();
         using var transaction = connection.BeginTransaction(deferred: false);
-        if (!CanRecordAttempt(ReadLatestCheck(transaction, pairId), cycle, attempt))
+        if (!CanRecordAttempt(ReadLatestCheck(transaction, gameId), cycle, attempt))
         {
-            logger?.LogInformation("SQLite ignored an obsolete check failure for {PairId}, cycle {CycleDate}, attempt {Attempt}.",
-                pairId, cycle, attempt);
+            logger?.LogInformation("SQLite ignored an obsolete check failure for {GameId}, cycle {CycleDate}, attempt {Attempt}.",
+                gameId, cycle, attempt);
             return false;
         }
 
         var result = nextAttemptAt is null ? "failed" : "retry";
-        WriteCheck(transaction, pairId, cycle, attempt, timeProvider.GetUtcNow(), result, nextAttemptAt, diagnostic,
+        WriteCheck(transaction, gameId, cycle, attempt, timeProvider.GetUtcNow(), result, nextAttemptAt, diagnostic,
             retryAfter, fallbackRetryAfter);
         transaction.Commit();
         logger?.LogInformation(
-            "SQLite recorded {Result} for {PairId}, cycle {CycleDate}, attempt {Attempt}. Next attempt (UTC): {NextAttemptAt:O}. Existing catalog retained.",
-            result, pairId, cycle, attempt, nextAttemptAt);
+            "SQLite recorded {Result} for {GameId}, cycle {CycleDate}, attempt {Attempt}. Next attempt (UTC): {NextAttemptAt:O}. Existing catalog retained.",
+            result, gameId, cycle, attempt, nextAttemptAt);
         return true;
     }
 
-    private static CheckCycle? ReadLatestCheck(SqliteTransaction transaction, string pairId)
+    private static CheckCycle? ReadLatestCheck(SqliteTransaction transaction, string gameId)
     {
         using var command = transaction.Command(
             """
             SELECT cycle_date, attempt, finished_utc, next_attempt_utc, result, diagnostic, retry_after_utc, fallback_retry_after_utc
-            FROM checks WHERE pair_id = $pair ORDER BY cycle_date DESC LIMIT 1;
-            """, ("$pair", pairId));
+            FROM checks WHERE game_id = $pair ORDER BY cycle_date DESC LIMIT 1;
+            """, ("$pair", gameId));
         using var reader = command.ExecuteReader();
         if (!reader.Read())
         {
@@ -91,7 +91,7 @@ public sealed partial class PromoCodeStore(
         ArgumentOutOfRangeException.ThrowIfGreaterThan(attempt, DailyCheckSchedule.MaxAttempts);
     }
 
-    private static void WriteCheck(SqliteTransaction transaction, string pairId, DateOnly date, int attempt,
+    private static void WriteCheck(SqliteTransaction transaction, string gameId, DateOnly date, int attempt,
         DateTimeOffset now, string result, DateTimeOffset? nextAttemptAt = null, string? diagnostic = null,
         DateTimeOffset? retryAfter = null, DateTimeOffset? fallbackRetryAfter = null)
     {
@@ -99,14 +99,14 @@ public sealed partial class PromoCodeStore(
             """
             UPDATE checks
             SET result = 'failed', next_attempt_utc = NULL
-            WHERE pair_id = $pair AND cycle_date < $date AND result = 'retry';
+            WHERE game_id = $pair AND cycle_date < $date AND result = 'retry';
 
-            INSERT INTO checks (pair_id, cycle_date, attempt, next_attempt_utc, finished_utc, result, diagnostic,
+            INSERT INTO checks (game_id, cycle_date, attempt, next_attempt_utc, finished_utc, result, diagnostic,
                                 retry_after_utc, fallback_retry_after_utc)
             VALUES ($pair, $date, $attempt, $next, $now, $result, $diagnostic, $retryAfter,
                     COALESCE($fallbackRetryAfter, (SELECT fallback_retry_after_utc FROM checks
-                            WHERE pair_id = $pair ORDER BY cycle_date DESC LIMIT 1)))
-            ON CONFLICT (pair_id, cycle_date) DO UPDATE SET
+                            WHERE game_id = $pair ORDER BY cycle_date DESC LIMIT 1)))
+            ON CONFLICT (game_id, cycle_date) DO UPDATE SET
                 attempt = excluded.attempt,
                 next_attempt_utc = excluded.next_attempt_utc,
                 retry_after_utc = excluded.retry_after_utc,
@@ -114,7 +114,7 @@ public sealed partial class PromoCodeStore(
                 finished_utc = excluded.finished_utc,
                 result = excluded.result,
                 diagnostic = excluded.diagnostic;
-            """, ("$pair", pairId), ("$date", date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+            """, ("$pair", gameId), ("$date", date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
             ("$attempt", attempt), ("$next", nextAttemptAt?.UtcTicks), ("$now", now.UtcTicks),
             ("$result", result), ("$diagnostic", diagnostic), ("$retryAfter", retryAfter?.UtcTicks),
             ("$fallbackRetryAfter", fallbackRetryAfter?.UtcTicks));

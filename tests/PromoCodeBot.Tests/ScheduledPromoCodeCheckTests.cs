@@ -237,7 +237,7 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         var timerClock = new TimerClock(clock.Now);
         var storage = new PromoCodeStore(database, timerClock, Moscow);
         var schedule = new DailyCheckSchedule(new TimeOnly(9, 0), Moscow,
-            (pairId, _) => pairId == Pair.Id ? TimeSpan.Zero : TimeSpan.FromMinutes(30));
+            (gameId, _) => gameId == Pair.Id ? TimeSpan.Zero : TimeSpan.FromMinutes(30));
         var check = new ScheduledPromoCodeCheck([new Game8Source(new Game8PageClient(client, timerClock), new Game8PageParser())],
             storage, schedule, timerClock, NullLogger<ScheduledPromoCodeCheck>.Instance);
         using var worker = new Worker(check, [Pair, PetitPlanet], timerClock);
@@ -802,10 +802,10 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
         Assert.Contains("unsupported character encoding", store.GetLatestCheck(Pair.Id)?.Diagnostic);
     }
 
-    private PromoCodeStore OpenStore(params PromoGame[] pairs)
+    private PromoCodeStore OpenStore(params PromoGame[] games)
     {
         var database = new SqliteDatabase(path, DatabaseKey);
-        database.Initialize(Moscow, pairs.Length == 0 ? [Pair] : pairs);
+        database.Initialize(Moscow, games.Length == 0 ? [Pair] : games);
         return new PromoCodeStore(database, clock, Moscow);
     }
 

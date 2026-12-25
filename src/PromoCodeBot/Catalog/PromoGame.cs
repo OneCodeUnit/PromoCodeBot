@@ -22,7 +22,7 @@ public sealed record PromoGame(
 {
     public static PromoGame ZenlessZoneZero { get; } = new(
         Game: GameId.ZenlessZoneZero,
-        Id: "zzz-game8",
+        Id: "zzz",
         GameName: "Zenless Zone Zero",
         SourceId: "game8",
         SourceName: "Game8",
@@ -31,7 +31,7 @@ public sealed record PromoGame(
 
     public static PromoGame PetitPlanet { get; } = new(
         Game: GameId.PetitPlanet,
-        Id: "petit-planet-game8",
+        Id: "petit-planet",
         GameName: "Petit Planet",
         SourceId: "game8",
         SourceName: "Game8",
@@ -40,7 +40,7 @@ public sealed record PromoGame(
 
     public static PromoGame GenshinImpact { get; } = new(
         Game: GameId.GenshinImpact,
-        Id: "genshin-impact-game8",
+        Id: "genshin-impact",
         GameName: "Genshin Impact",
         SourceId: "game8",
         SourceName: "Game8",
@@ -49,7 +49,7 @@ public sealed record PromoGame(
 
     public static PromoGame HonkaiStarRail { get; } = new(
         Game: GameId.HonkaiStarRail,
-        Id: "honkai-star-rail-game8",
+        Id: "honkai-star-rail",
         GameName: "Honkai: Star Rail",
         SourceId: "game8",
         SourceName: "Game8",
