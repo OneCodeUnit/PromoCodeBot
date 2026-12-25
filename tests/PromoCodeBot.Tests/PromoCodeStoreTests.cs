@@ -50,6 +50,30 @@ public sealed class PromoCodeStoreTests : IDisposable
     }
 
     [Fact]
+    public void PartialSiteResponsePreservesCompleteRewardsAndSections()
+    {
+        store.Subscribe(Chat, Pair);
+        var original = Code("ALPHA") with
+        {
+            Rewards = [new("Polychrome", 120, null), new("Denny", 5000, null)],
+            Sections = PromoCodeSection.Livestream
+        };
+        var first = CatalogMerge.Combine([("game8", Snapshot(original))], clock.Now);
+        store.ApplySnapshot(Pair, FirstDay, 1, first);
+        var batch = store.GetLatestBatch(Pair)!.Id;
+
+        var partial = CatalogMerge.Combine([("prydwen", Snapshot(Code("alpha")))], clock.Now);
+        store.ApplySnapshot(Pair, AdvanceDay(), 1, partial);
+        var current = store.GetLatestBatch(Pair)!;
+        Assert.Equal(batch, current.Id);
+        var code = Assert.Single(current.ActiveCodes);
+        Assert.Equal(original.Rewards, code.Rewards);
+        Assert.Equal(PromoCodeSection.Active | PromoCodeSection.Livestream, code.Sections);
+        Assert.Equal(["game8", "prydwen"], code.Sources);
+        Assert.Single(store.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
     public void ArchivesRetainAllSourcesAndEarliestKnownExpiryWins()
     {
         var deadline = clock.Now.AddHours(1);

@@ -42,6 +42,9 @@ internal static class CatalogMerge
     internal static PromoCode Update(PromoCode old, PromoCode fresh) => fresh with
     {
         Code = old.Code,
+        // Сайты могут перечислять только часть наград. Не складываем количества из разных списков.
+        Rewards = fresh.Rewards.Count < old.Rewards.Count ? old.Rewards : fresh.Rewards,
+        Sections = old.Sections | fresh.Sections,
         Region = fresh.Region ?? old.Region,
         Note = fresh.Note ?? old.Note,
         SourceDateAdded = fresh.SourceDateAdded ?? old.SourceDateAdded,
