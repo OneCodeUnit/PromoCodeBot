@@ -32,6 +32,7 @@ public sealed partial class PromoCodeStore
 
         var now = timeProvider.GetUtcNow();
         var metadata = ReadCatalogMetadata(transaction, gameId);
+        var note = snapshot.PreserveAlternativeCodesNote ? metadata.Note : snapshot.AlternativeCodesNote;
         var expired = ArchiveCodes(transaction, gameId, snapshot, now);
         var previous = ReadCurrentCodes(transaction, gameId, now)
             .ToDictionary(entry => entry.Code.Key, StringComparer.OrdinalIgnoreCase);
@@ -67,7 +68,7 @@ public sealed partial class PromoCodeStore
 
         using var update = transaction.Command(
             "UPDATE games SET last_success_utc = $now, alternative_codes_note = $note WHERE id = $pair;",
-            ("$now", now.UtcTicks), ("$note", snapshot.AlternativeCodesNote ?? metadata.Note), ("$pair", gameId));
+            ("$now", now.UtcTicks), ("$note", note), ("$pair", gameId));
         update.ExecuteNonQuery();
         WriteCheck(transaction, gameId, cycle, attempt, now, "succeeded", delays: delays);
         PruneBatches(transaction, gameId);

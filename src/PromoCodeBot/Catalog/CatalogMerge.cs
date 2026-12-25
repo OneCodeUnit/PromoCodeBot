@@ -34,7 +34,8 @@ internal static class CatalogMerge
             });
         }
 
-        return new(codes, pages.Select(page => page.Snapshot.AlternativeCodesNote).FirstOrDefault(note => note != null));
+        var game8 = pages.FirstOrDefault(page => page.Site == "game8").Snapshot;
+        return new(codes, game8?.AlternativeCodesNote) { PreserveAlternativeCodesNote = game8 is null };
     }
 
     internal static string[] Sites(IEnumerable<string> sites) =>

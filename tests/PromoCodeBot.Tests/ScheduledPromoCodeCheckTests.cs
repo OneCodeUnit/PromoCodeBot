@@ -55,6 +55,30 @@ public sealed class ScheduledPromoCodeCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task AlternativeNoteSurvivesGame8FailureAndClearsAfterSuccessfulRemoval()
+    {
+        const string note = "Use alternative codes.";
+        var token = TestContext.Current.CancellationToken;
+        var game8 = new Site("game8", () => clock.Now.Day switch
+        {
+            7 => Task.FromResult(new PromoCodeSnapshot([], note)),
+            8 => throw new HttpRequestException("503"),
+            _ => Task.FromResult(new PromoCodeSnapshot([], null))
+        });
+        var prydwen = new Site("prydwen", () => Task.FromResult(new PromoCodeSnapshot([], null)));
+        var check = new ScheduledPromoCodeCheck([game8, prydwen], store, Schedule, clock,
+            NullLogger<ScheduledPromoCodeCheck>.Instance);
+
+        clock.Now = await check.RunIfDueAsync(Pair, token);
+        Assert.Equal(note, store.GetCatalog(Pair.Id).AlternativeCodesNote);
+        clock.Now = await check.RunIfDueAsync(Pair, token);
+        Assert.Equal(CheckResult.Succeeded, store.GetLatestCheck(Pair.Id)?.Result);
+        Assert.Equal(note, OpenStore().GetCatalog(Pair.Id).AlternativeCodesNote);
+        await check.RunIfDueAsync(Pair, token);
+        Assert.Null(OpenStore().GetCatalog(Pair.Id).AlternativeCodesNote);
+    }
+
+    [Fact]
     public async Task MixedFailuresRetryOnlyAvailableSites()
     {
         var token = TestContext.Current.CancellationToken;

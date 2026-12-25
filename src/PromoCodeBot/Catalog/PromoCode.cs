@@ -29,5 +29,8 @@ public sealed record PromoCode(
 
 public sealed record PromoCodeSnapshot(IReadOnlyList<PromoCode> Codes, string? AlternativeCodesNote)
 {
+    // При недоступности Game8 отсутствие примечания не означает, что оно удалено.
+    public bool PreserveAlternativeCodesNote { get; init; }
+
     public IReadOnlyCollection<string> ArchivedKeys { get; init; } = [];
 }
