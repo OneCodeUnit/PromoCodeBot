@@ -218,10 +218,11 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
             (genshin, "genshin-impact-codes.html"),
             (starRail, "honkai-star-rail-codes.html")
         };
-        var expectedRequests = pairFixtures.Select(item => item.Pair.SourceUrl).ToArray();
+        var expectedRequests = pairFixtures.SelectMany(item => item.Pair.Pages.Select(page => page.SourceUrl)).ToArray();
         var pages = new Dictionary<Uri, string>();
         foreach (var (pair, fixture) in pairFixtures)
         {
+            pages.Add(pair.Pages[1].SourceUrl, "<html>Incomplete</html>");
             pages.Add(pair.SourceUrl, await System.IO.File.ReadAllTextAsync(Path.Combine(fixtures, fixture), token));
         }
 
@@ -244,7 +245,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
                 var catalog = services.GetRequiredService<PromoCodeStore>();
 
                 await work.RunDueChecksAsync(token);
-                Assert.Equal(expectedRequests, requested);
+                Assert.Equal(expectedRequests.OrderBy(u => u.AbsoluteUri), requested.OrderBy(u => u.AbsoluteUri));
                 var planetCodes = catalog.GetCatalog(PetitPlanet.Id).ActiveCodes;
                 Assert.Equal(14, planetCodes.Count);
                 Assert.Equal(7, catalog.GetCatalog(Pair.Id).ActiveCodes.Count);
@@ -342,7 +343,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
             Assert.Equal("12-09", Assert.Single(reopenedCatalog.GetLatestBatch(PetitPlanet.Id)!.ActiveCodes).SourceDateAdded);
             var reopenedWorker = restarted.Services.GetServices<IHostedService>().OfType<Worker>().Single();
             Assert.Equal(clock.Now.AddHours(1), await reopenedWorker.RunDueChecksAsync(token));
-            Assert.Equal(Enumerable.Repeat(expectedRequests, 3).SelectMany(urls => urls), requested);
+            Assert.Equal(Enumerable.Repeat(expectedRequests, 3).SelectMany(urls => urls).OrderBy(u => u.AbsoluteUri), requested.OrderBy(u => u.AbsoluteUri));
 
             var reopenedHandler = restarted.Services.GetRequiredService<TelegramUpdateHandler>();
             await UseButtonAsync(reopenedHandler, Owner, "new");

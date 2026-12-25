@@ -25,15 +25,6 @@ public sealed class DailyCheckSchedule(TimeOnly checkTime, TimeZoneInfo timeZone
     /// <summary>Выбирает ближайшую проверку: первую, повторную после сбоя или плановую на следующий день.</summary>
     public ScheduledCheck Next(string gameId, CheckCycle? latest, DateTimeOffset now)
     {
-        var next = NextScheduled(gameId, latest, now);
-        // Запрет на ранний запрос действует и при переходе к следующему суточному циклу.
-        return latest?.RetryAfter is { } retryAfter && retryAfter > next.DueAt
-            ? next with { DueAt = retryAfter }
-            : next;
-    }
-
-    private ScheduledCheck NextScheduled(string gameId, CheckCycle? latest, DateTimeOffset now)
-    {
         var dueDate = LatestDueDate(gameId, now);
         if (latest is null)
         {

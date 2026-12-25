@@ -34,10 +34,10 @@ public sealed class FallbackSourceTests
     [InlineData(GameId.GenshinImpact, "genshin-impact")]
     public void ReadsOnlyActiveCardsForTheRequestedGame(GameId game, string path)
     {
-        var pair = FallbackSource.For(PromoGame.ZenlessZoneZero with { Game = game })!;
+        var pair = (PromoGame.ZenlessZoneZero with { Game = game }).Pages[1];
         var url = $"https://www.prydwen.gg/{path}/codes";
         Assert.Equal(new Uri(url), pair.SourceUrl);
-        var snapshot = FallbackSource.Parse(Prydwen(url, "MixedCase"), pair);
+        var snapshot = CardSource.Parse(Prydwen(url, "MixedCase"), pair);
         Assert.Equal("OLD", Assert.Single(snapshot.ArchivedKeys));
         var code = Assert.Single(snapshot.Codes);
         Assert.Equal("MixedCase", code.Code);
@@ -45,24 +45,24 @@ public sealed class FallbackSourceTests
         Assert.Equal(new DateTimeOffset(2026, 12, 24, 4, 0, 0, TimeSpan.Zero), code.ExpiresAt);
         Assert.Equal(20000, code.Rewards[0].Quantity);
         Assert.Equal("Hero's Wit", code.Rewards[1].Name);
-        Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(Prydwen(url, "ABC", "abc"), pair));
-        Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(Prydwen(url + "/other", "ABC"), pair));
-        Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(Prydwen(url), pair));
+        Assert.Throws<InvalidDataException>(() => CardSource.Parse(Prydwen(url, "ABC", "abc"), pair));
+        Assert.Throws<InvalidDataException>(() => CardSource.Parse(Prydwen(url + "/other", "ABC"), pair));
+        Assert.Throws<InvalidDataException>(() => CardSource.Parse(Prydwen(url), pair));
     }
 
     [Fact]
     public void RejectsOversizedFallbackCatalog()
     {
-        var pair = FallbackSource.For(PromoGame.ZenlessZoneZero)!;
+        var pair = (PromoGame.ZenlessZoneZero).Pages[1];
         var codes = Enumerable.Range(1, 501).Select(index => $"CODE{index}").ToArray();
-        var error = Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(Prydwen(pair.SourceUrl.AbsoluteUri, codes), pair));
+        var error = Assert.Throws<InvalidDataException>(() => CardSource.Parse(Prydwen(pair.SourceUrl.AbsoluteUri, codes), pair));
         Assert.Contains("delivery budget", error.Message);
     }
 
     [Fact]
     public void PetitHubUsesExplicitOffsetAndSeparatesTheArchive()
     {
-        var pair = FallbackSource.For(PromoGame.PetitPlanet)!;
+        var pair = (PromoGame.PetitPlanet).Pages[1];
         const string html = """
             <link rel="canonical" href="https://petithub.ru/promocodes/">
             <section class="promo-group"><h3 class="group-title">Активные</h3>
@@ -76,14 +76,14 @@ public sealed class FallbackSourceTests
               <div class="promo-card"><div class="promo-code">8BPTGJZNWM8Z</div></div>
             </section>
             """;
-        var snapshot = FallbackSource.Parse(html, pair);
+        var snapshot = CardSource.Parse(html, pair);
         Assert.Equal("8BPTGJZNWM8Z", Assert.Single(snapshot.ArchivedKeys));
         var code = Assert.Single(snapshot.Codes);
         Assert.Equal("PTPL1204", code.Code);
         Assert.Equal(new DateTimeOffset(2027, 1, 3, 2, 0, 0, TimeSpan.Zero), code.ExpiresAt);
         Assert.Equal(10, Assert.Single(code.Rewards).Quantity);
-        Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(html.Replace("х10", "х?"), pair));
-        Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(html.Replace("2027", "bad"), pair));
-        Assert.Throws<InvalidDataException>(() => FallbackSource.Parse(html.Replace("+03:00", ""), pair));
+        Assert.Throws<InvalidDataException>(() => CardSource.Parse(html.Replace("х10", "х?"), pair));
+        Assert.Throws<InvalidDataException>(() => CardSource.Parse(html.Replace("2027", "bad"), pair));
+        Assert.Throws<InvalidDataException>(() => CardSource.Parse(html.Replace("+03:00", ""), pair));
     }
 }

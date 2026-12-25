@@ -6,32 +6,26 @@ using PromoCodeBot.Game8;
 
 namespace PromoCodeBot.Catalog;
 
-internal sealed class FallbackSource(Game8PageClient client)
+internal sealed class CardSource(Game8PageClient client, string sourceId) : IPromoCodeSource
 {
-    public static PromoGame? For(PromoGame pair)
-    {
-        if (pair.SourceId != "game8")
-        {
-            return null;
-        }
+    public string SourceId => sourceId;
 
-        var page = pair.Pages.ElementAtOrDefault(1);
-        return page is null ? null : pair with { SourceId = page.SourceId, SourceName = page.SourceName, SourceUrl = page.SourceUrl };
+    public async Task<PromoCodeSnapshot> ReadSnapshotAsync(PromoGame game, CancellationToken token)
+    {
+        var page = game.Pages.Single(page => page.SourceId == SourceId);
+        return Parse(await client.GetHtmlAsync(page, token), page);
     }
 
-    public async Task<PromoCodeSnapshot> ReadSnapshotAsync(PromoGame fallback, CancellationToken token) =>
-        Parse(await client.GetHtmlAsync(fallback, token), fallback);
-
-    internal static PromoCodeSnapshot Parse(string html, PromoGame fallback)
+    internal static PromoCodeSnapshot Parse(string html, SourcePage page)
     {
         using var document = new HtmlParser().ParseDocument(html);
         var canonical = document.QuerySelector("link[rel=canonical]")?.GetAttribute("href");
-        if (canonical?.TrimEnd('/') != fallback.SourceUrl.AbsoluteUri.TrimEnd('/'))
+        if (canonical?.TrimEnd('/') != page.SourceUrl.AbsoluteUri.TrimEnd('/'))
         {
-            throw new InvalidDataException("Unexpected fallback article.");
+            throw new InvalidDataException("Unexpected page article.");
         }
 
-        var petit = fallback.Game == GameId.PetitPlanet;
+        var petit = page.SourceId == "petithub";
         var list = document.QuerySelectorAll(petit ? ".promo-group:not(.expired-group)" : "#active-code-list");
         if (list.Length != 1 || (petit && list[0].QuerySelector(".group-title")?.TextContent.Trim() != "Активные"))
         {
@@ -48,7 +42,7 @@ internal sealed class FallbackSource(Game8PageClient client)
         {
             ReadArchivedCard(card);
         }
-        var budget = new CatalogBudget(fallback.SourceName);
+        var budget = new CatalogBudget(page.SourceName);
         foreach (var card in cards)
         {
             if (!petit)
@@ -68,7 +62,7 @@ internal sealed class FallbackSource(Game8PageClient client)
             var code = ReadCode(card);
             if (code is null || !keys.Add(code))
             {
-                throw new InvalidDataException("Invalid or duplicate fallback code.");
+                throw new InvalidDataException("Invalid or duplicate page code.");
             }
 
             var expiry = card.GetAttribute(petit ? "data-expiry" : "data-expires-at");
@@ -79,7 +73,7 @@ internal sealed class FallbackSource(Game8PageClient client)
                     !DateTimeOffset.TryParseExact(expiry, "yyyy-MM-dd'T'HH:mm:ssK", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out var date))
                 {
-                    throw new InvalidDataException("Invalid fallback expiry.");
+                    throw new InvalidDataException("Invalid page expiry.");
                 }
                 expiresAt = date;
             }
@@ -88,19 +82,19 @@ internal sealed class FallbackSource(Game8PageClient client)
                 .Select(element => ReadReward(element.TextContent.Trim(), petit)).ToArray();
             if (rewards.Length == 0)
             {
-                throw new InvalidDataException("Missing fallback rewards.");
+                throw new InvalidDataException("Missing page rewards.");
             }
             var section = card.GetAttribute("data-code-group") == "program"
                 ? PromoCodeSection.Livestream : PromoCodeSection.Active;
             var entry = new PromoCode(code, code.ToUpperInvariant(), null, rewards, section,
-                $"Источник: {fallback.SourceName}", expiresAt, false);
+                null, expiresAt, false);
             budget.Add(entry, codes.Count + 1);
             codes.Add(entry);
         }
 
         archived.ExceptWith(keys);
         return codes.Count == 0
-            ? throw new InvalidDataException("Empty fallback code list.")
+            ? throw new InvalidDataException("Empty page code list.")
             : new PromoCodeSnapshot(codes, null) { ArchivedKeys = archived };
 
         void ReadArchivedCard(IElement card)
@@ -128,7 +122,7 @@ internal sealed class FallbackSource(Game8PageClient client)
         if (name.Length is 0 or > 160 || !long.TryParse(match.Groups["count"].Value,
                 NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var count) || count <= 0)
         {
-            throw new InvalidDataException("Invalid fallback reward.");
+            throw new InvalidDataException("Invalid page reward.");
         }
         return new PromoCodeReward(name, count, null);
     }

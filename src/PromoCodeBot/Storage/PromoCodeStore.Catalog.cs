@@ -18,7 +18,7 @@ public sealed partial class PromoCodeStore
     /// <summary>Атомарно обновляет каталог и историю кодов и ставит уведомления в очередь.</summary>
     /// <returns><see langword="false"/>, если уже записана более новая попытка и снимок устарел.</returns>
     public bool ApplySnapshot(string gameId, DateOnly cycle, int attempt, PromoCodeSnapshot snapshot,
-        bool isFallback = false, DateTimeOffset? retryAfter = null)
+        SiteDelay[]? delays = null)
     {
         ValidateAttempt(attempt);
         using var connection = database.Open();
@@ -32,22 +32,18 @@ public sealed partial class PromoCodeStore
 
         var now = timeProvider.GetUtcNow();
         var metadata = ReadCatalogMetadata(transaction, gameId);
-        var expired = ArchiveCodes(transaction, gameId, snapshot, now, isFallback);
+        var expired = ArchiveCodes(transaction, gameId, snapshot, now);
         var previous = ReadCurrentCodes(transaction, gameId, now)
             .ToDictionary(entry => entry.Code.Key, StringComparer.OrdinalIgnoreCase);
-        var codes = snapshot.Codes.Where(code => !expired.Contains(code.Key)).ToArray();
-        if (isFallback)
+        var codes = snapshot.Codes.Where(code => !expired.Contains(code.Key))
+            .Select(code => previous.TryGetValue(code.Key, out var old) ? CatalogMerge.Update(old.Code, code) : code)
+            .Concat(previous.Values.Select(entry => entry.Code))
+            .DistinctBy(code => code.Key, StringComparer.OrdinalIgnoreCase).ToArray();
+        var budget = new CatalogBudget("Merged catalog");
+        var count = 0;
+        foreach (var code in codes.Where(code => code.IsActiveAt(now)))
         {
-            // Резервный список может быть неполным. Отсутствие кода в нём не означает отзыв.
-            var fallback = codes.ToDictionary(code => code.Key, StringComparer.OrdinalIgnoreCase);
-            codes = [.. codes.Where(code => !previous.ContainsKey(code.Key)),
-                .. previous.Values.Select(entry => MergeFallback(entry.Code, fallback.GetValueOrDefault(entry.Code.Key), now))];
-            var budget = new CatalogBudget("Merged fallback");
-            var count = 0;
-            foreach (var code in codes.Where(code => code.IsActiveAt(now)))
-            {
-                budget.Add(code, ++count);
-            }
+            budget.Add(code, ++count);
         }
         var appeared = codes.Where(code => code.IsActiveAt(now) && !previous.ContainsKey(code.Key)).ToArray();
         var batchId = appeared.Length == 0 ? (long?)null : InsertBatch(transaction, gameId, now, appeared);
@@ -71,9 +67,9 @@ public sealed partial class PromoCodeStore
 
         using var update = transaction.Command(
             "UPDATE games SET last_success_utc = $now, alternative_codes_note = $note WHERE id = $pair;",
-            ("$now", now.UtcTicks), ("$note", isFallback ? metadata.Note : snapshot.AlternativeCodesNote), ("$pair", gameId));
+            ("$now", now.UtcTicks), ("$note", snapshot.AlternativeCodesNote ?? metadata.Note), ("$pair", gameId));
         update.ExecuteNonQuery();
-        WriteCheck(transaction, gameId, cycle, attempt, now, "succeeded", retryAfter: retryAfter);
+        WriteCheck(transaction, gameId, cycle, attempt, now, "succeeded", delays: delays);
         PruneBatches(transaction, gameId);
         transaction.Commit();
         logger?.LogInformation(
@@ -133,22 +129,8 @@ public sealed partial class PromoCodeStore
         return (reader.IsDBNull(0) ? null : reader.ReadUtc(0), reader.IsDBNull(1) ? null : reader.GetString(1));
     }
 
-    private static PromoCode MergeFallback(PromoCode current, PromoCode? fallback, DateTimeOffset now)
-    {
-        if (fallback is null)
-        {
-            return current;
-        }
-
-        return current with
-        {
-            DeclaredExpired = !fallback.IsActiveAt(now),
-            ExpiresAt = current.ExpiresAt ?? fallback.ExpiresAt
-        };
-    }
-
     private static HashSet<string> ArchiveCodes(SqliteTransaction transaction, string gameId,
-        PromoCodeSnapshot snapshot, DateTimeOffset now, bool isFallback)
+        PromoCodeSnapshot snapshot, DateTimeOffset now)
     {
         var keys = JsonSerializer.Serialize(snapshot.Codes.Select(code => code.Key));
         // Отвязываем историю от подборок, чтобы не удерживать завершённые рассылки.
@@ -156,8 +138,8 @@ public sealed partial class PromoCodeStore
             """
             UPDATE promo_codes SET declared_expired = 1, appearance_batch_id = NULL
             WHERE game_id = $pair AND declared_expired = 0
-                AND (expires_utc <= $now OR ($full AND code_key NOT IN (SELECT value FROM json_each($keys))));
-            """, ("$pair", gameId), ("$now", now.UtcTicks), ("$full", !isFallback), ("$keys", keys));
+                AND expires_utc <= $now;
+            """, ("$pair", gameId), ("$now", now.UtcTicks));
         expire.ExecuteNonQuery();
 
         if (snapshot.ArchivedKeys.Count > 0)
@@ -182,6 +164,16 @@ public sealed partial class PromoCodeStore
         while (reader.Read())
         {
             expired.Add(reader.GetString(0));
+        }
+        reader.Close();
+        foreach (var code in snapshot.Codes.Where(code => code.Sources.Length > 0 && expired.Contains(code.Key)))
+        {
+            using var merge = transaction.Command("""
+                UPDATE promo_codes SET sources = (SELECT json_group_array(value) FROM (
+                    SELECT value FROM json_each(sources) UNION SELECT value FROM json_each($sites) ORDER BY value))
+                WHERE game_id = $game AND code_key = $key;
+                """, ("$sites", JsonSerializer.Serialize(code.Sources)), ("$game", gameId), ("$key", code.Key));
+            merge.ExecuteNonQuery();
         }
         return expired;
     }

@@ -50,6 +50,20 @@ public sealed class PromoCodeStoreTests : IDisposable
     }
 
     [Fact]
+    public void AdditionalSiteDoesNotRequeueOrEraseMissingCodes()
+    {
+        store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
+        store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("ALPHA") with { Sources = ["game8"] }, Code("BETA")));
+        var batch = store.GetLatestBatch(Pair)!.Id;
+        store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("alpha") with { Sources = ["prydwen"] }));
+        var codes = store.GetCatalog(Pair).ActiveCodes;
+        Assert.Equal(2, codes.Count);
+        Assert.Equal(["game8", "prydwen"], Assert.Single(codes, c => c.Key == "ALPHA").Sources);
+        Assert.Equal(batch, store.GetLatestBatch(Pair)!.Id);
+        Assert.Single(store.GetDueImmediateDeliveries(10));
+    }
+
+    [Fact]
     public void DatabaseRequiresTheCorrectKeyAndHasNoPlaintextSqliteHeader()
     {
         var seed = database.ReadScheduleSeed();
@@ -296,7 +310,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var jobs = store.GetDueImmediateDeliveries(10);
         Assert.Equal([game8Subscription, otherSubscription], jobs.Select(job => job.Subscription));
         Assert.NotEqual(jobs[0].BatchId, jobs[1].BatchId);
-        Assert.True(store.ApplySnapshot(OtherSource.Id, AdvanceDay(), 1, Snapshot()));
+        Assert.True(store.ApplySnapshot(OtherSource.Id, AdvanceDay(), 1, Snapshot() with { ArchivedKeys = ["SAME"] }));
         Assert.Empty(store.GetCatalog(OtherSource.Id).ActiveCodes);
         Assert.Equal(3L, ReadScalar("SELECT count(*) FROM promo_codes WHERE code_key = 'SAME';"));
         Assert.Equal(OtherSource.Id, ReadScalar("SELECT game_id FROM promo_codes WHERE declared_expired = 1 AND code_key = 'SAME';"));
@@ -536,12 +550,12 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(store.ApplySnapshot(Pair, secondDay, 1, Snapshot(Code("ALPHA"), Code("BETA"))));
         Assert.Single(store.GetDueImmediateDeliveries(10));
 
-        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("alpha", 300, "(Asia Server)"))));
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("alpha", 300, "(Asia Server)")) with { ArchivedKeys = ["BETA"] }));
         var filtered = store.GetLatestBatch(Pair)!;
         Assert.Equal(first.Id, filtered.Id);
         Assert.Equal(first.DetectedAt, filtered.DetectedAt);
         var code = Assert.Single(filtered.ActiveCodes);
-        Assert.Equal("alpha", code.Code);
+        Assert.Equal("ALPHA", code.Code);
         Assert.Equal("ALPHA", code.Key);
         Assert.Equal("(Asia Server)", code.Region);
         var reward = Assert.Single(code.Rewards);
@@ -598,8 +612,8 @@ public sealed class PromoCodeStoreTests : IDisposable
         var oldBatch = store.GetLatestBatch(Pair)!.Id;
         var nextDay = AdvanceDay();
         var renewed = old with { ExpiresAt = hasDeadline ? clock.Now.AddDays(4) : null };
-        Assert.True(store.ApplySnapshot(Pair, nextDay, 3, Snapshot(renewed), isFallback: true));
-        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 3, Snapshot(renewed), isFallback: true));
+        Assert.True(store.ApplySnapshot(Pair, nextDay, 3, Snapshot(renewed)));
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 3, Snapshot(renewed)));
         Assert.Empty(store.GetCatalog(Pair).ActiveCodes);
         Assert.Equal(oldBatch, store.GetLatestBatch(Pair)!.Id);
         Assert.Single(store.GetDueImmediateDeliveries(10));
@@ -610,12 +624,12 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         var old = new[] { "PREVIOUS1", "PREVIOUS2", "PREVIOUS3", "PREVIOUS4" };
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(old.Select(key => Code(key)).ToArray())));
-        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("CURRENT"))));
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("CURRENT")) with { ArchivedKeys = old }));
         store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
 
         var reopened = new PromoCodeStore(new SqliteDatabase(path, DatabaseKey), clock, Moscow);
         var fallback = old.Select(key => Code(key.ToLowerInvariant())).Append(Code("FRESH")).ToArray();
-        Assert.True(reopened.ApplySnapshot(Pair, AdvanceDay(), 3, Snapshot(fallback), isFallback: true));
+        Assert.True(reopened.ApplySnapshot(Pair, AdvanceDay(), 3, Snapshot(fallback)));
 
         Assert.Equal(["FRESH", "CURRENT"], reopened.GetCatalog(Pair).ActiveCodes.Select(code => code.Key));
         Assert.Equal("FRESH", Assert.Single(reopened.GetLatestBatch(Pair)!.ActiveCodes).Key);
@@ -633,7 +647,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 1, Snapshot(code with { ExpiresAt = expiry })));
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, AdvanceDay(), 1, Snapshot()));
         store.Subscribe(Chat, PetitPlanet.Id, SubscriptionFormat.Text);
-        Assert.True(store.ApplySnapshot(PetitPlanet.Id, AdvanceDay(), 3, Snapshot(code), isFallback: true));
+        Assert.True(store.ApplySnapshot(PetitPlanet.Id, AdvanceDay(), 3, Snapshot(code)));
         Assert.Empty(store.GetCatalog(PetitPlanet.Id).ActiveCodes);
         Assert.Empty(store.GetNewCodes(PetitPlanet.Id).Batch!.ActiveCodes);
         Assert.Empty(store.GetDueImmediateDeliveries(10));
@@ -649,7 +663,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var first = store.GetLatestBatch(Pair)!.Id;
         var fallback = Snapshot(Code("PAST") with { ExpiresAt = clock.Now },
             Code("DATED") with { ExpiresAt = deadline }) with { ArchivedKeys = ["archived"] };
-        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 3, fallback, isFallback: true));
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 3, fallback));
         Assert.Equal(["DATED", "UNCHANGED"], store.GetCatalog(Pair).ActiveCodes.Select(code => code.Key));
 
         Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(
@@ -671,7 +685,7 @@ public sealed class PromoCodeStoreTests : IDisposable
 
         // Имитируем базу схемы 12 до импорта архива, в которую резерв уже вернул старый код.
         ReadScalar("DELETE FROM promo_codes WHERE code_key = 'POMPOMPOWER';");
-        Assert.True(store.ApplySnapshot(starRail.Id, FirstDay, 3, Snapshot(Code("POMPOMPOWER")), isFallback: true));
+        Assert.True(store.ApplySnapshot(starRail.Id, FirstDay, 3, Snapshot(Code("POMPOMPOWER"))));
         database.Initialize(Moscow, Game8, PetitPlanet, genshin, starRail);
         Assert.Empty(store.GetLatestBatch(starRail.Id)!.ActiveCodes);
 
@@ -681,7 +695,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         {
             Assert.Equal((long)count, ReadScalar($"SELECT count(*) FROM promo_codes WHERE game_id = '{pair.Id}' AND declared_expired = 1;"));
             store.Subscribe(Chat, pair.Id, SubscriptionFormat.Link);
-            Assert.True(store.ApplySnapshot(pair.Id, day, 3, Snapshot(Code(key), Code("FRESH")), isFallback: true));
+            Assert.True(store.ApplySnapshot(pair.Id, day, 3, Snapshot(Code(key), Code("FRESH"))));
             Assert.Equal("FRESH", Assert.Single(store.GetCatalog(pair.Id).ActiveCodes).Key);
         }
         var jobs = store.GetDueImmediateDeliveries(10);
@@ -696,9 +710,9 @@ public sealed class PromoCodeStoreTests : IDisposable
         ReadScalar("DELETE FROM promo_codes WHERE declared_expired = 1;");
         store.Subscribe(Chat, Pair, SubscriptionFormat.Link);
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 3,
-            Snapshot(Code("HOLLOWRUN33"), Code("REMOVED"), Code("LIVE")), isFallback: true));
+            Snapshot(Code("HOLLOWRUN33"), Code("REMOVED"), Code("LIVE"))));
         Assert.True(store.ApplySnapshot(PetitPlanet.Id, FirstDay, 3,
-            Snapshot(Code("8BPTGJZNWM8Z"), Code("INKSHIFT33")), isFallback: true));
+            Snapshot(Code("8BPTGJZNWM8Z"), Code("INKSHIFT33"))));
         store.PlanDelivery(store.GetDueImmediateDeliveries(1), (kind, items) => TelegramCards.Plan(Game8, kind, items));
         var plan = Assert.IsType<DeliverySlot>(store.GetNextDeliveryPlan());
         Assert.Contains("HOLLOWRUN33", store.GetDeliveryPart(plan.Id)!.Html);
@@ -723,7 +737,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.DoesNotContain("REMOVED", html);
         Assert.DoesNotContain("HOLLOWRUN33", html);
         var stale = Snapshot(Code("REMOVED"), Code("HOLLOWRUN33"), Code("INKSHIFT33"), Code("LEVELUP33"), Code("RETURN2ZZZ"));
-        Assert.True(reopened.ApplySnapshot(Pair, AdvanceDay(), 3, stale, isFallback: true));
+        Assert.True(reopened.ApplySnapshot(Pair, AdvanceDay(), 3, stale));
         Assert.Equal("LIVE", Assert.Single(reopened.GetLatestBatch(Pair)!.ActiveCodes).Key);
         Assert.Empty(reopened.GetDueImmediateDeliveries(10));
         Assert.Equal(82L, ReadScalar("SELECT count(*) FROM promo_codes WHERE declared_expired = 1;"));
@@ -734,10 +748,10 @@ public sealed class PromoCodeStoreTests : IDisposable
     {
         var keys = Enumerable.Range(1, 600).Select(index => $"RETIRED{index}").ToArray();
         Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(Code("FIRST")) with { ArchivedKeys = keys }));
-        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("SECOND"))));
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("SECOND")) with { ArchivedKeys = ["FIRST"] }));
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM batches;"));
         Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 3,
-            Snapshot(Code("FIRST"), Code("retired555"), Code("THIRD")), isFallback: true));
+            Snapshot(Code("FIRST"), Code("retired555"), Code("THIRD"))));
         Assert.Equal(["THIRD", "SECOND"], store.GetCatalog(Pair).ActiveCodes.Select(code => code.Key));
         Assert.Equal(681L, ReadScalar("SELECT count(*) FROM promo_codes WHERE declared_expired = 1;"));
         Assert.Equal("THIRD", Assert.Single(store.GetLatestBatch(Pair)!.ActiveCodes).Key);
@@ -749,12 +763,12 @@ public sealed class PromoCodeStoreTests : IDisposable
         store.Subscribe(Chat, Pair, SubscriptionFormat.Text);
         var first = Enumerable.Range(1, 250).Select(index => Code($"CODE{index}")).ToArray();
         var second = Enumerable.Range(251, 250).Select(index => Code($"CODE{index}")).ToArray();
-        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(first), isFallback: true));
-        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(second), isFallback: true));
+        Assert.True(store.ApplySnapshot(Pair, FirstDay, 1, Snapshot(first)));
+        Assert.True(store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(second)));
         var before = store.GetLatestCheck(Pair);
         var batch = store.GetLatestBatch(Pair)!.Id;
         Assert.Throws<InvalidDataException>(() =>
-            store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("EXTRA")), isFallback: true));
+            store.ApplySnapshot(Pair, AdvanceDay(), 1, Snapshot(Code("EXTRA"))));
         Assert.Equal(500, store.GetCatalog(Pair).ActiveCodes.Count);
         Assert.Equal(before, store.GetLatestCheck(Pair));
         Assert.Equal(batch, store.GetLatestBatch(Pair)!.Id);
@@ -771,7 +785,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
         var nextDay = AdvanceDay();
         var retryAt = clock.Now.AddHours(1);
-        Assert.True(store.RecordCheckFailure(Pair, nextDay, 1, retryAt, "Game8 returned HTTP 202.", retryAfter: retryAt));
+        Assert.True(store.RecordCheckFailure(Pair, nextDay, 1, retryAt, "Game8 returned HTTP 202."));
         Assert.False(store.RecordCheckFailure(Pair, nextDay, 1, retryAt.AddHours(1), "Stale failure"));
         RestoreVersionTwelve();
         ReadScalar("""
@@ -789,7 +803,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         Assert.Equal(lastSuccessfulAt, reopened.GetCatalog(Pair).LastSuccessfulAt);
         Assert.Equal(batch.Id, reopened.GetLatestBatch(Pair)?.Id);
         Assert.Equal(job.Id, Assert.Single(reopened.GetDueImmediateDeliveries(10)).Id);
-        Assert.Equal(new CheckCycle(nextDay, 1, clock.Now, retryAt, CheckResult.Retry, "Game8 returned HTTP 202.", retryAt),
+        Assert.Equal(new CheckCycle(nextDay, 1, clock.Now, retryAt, CheckResult.Retry, "Game8 returned HTTP 202."),
             reopened.GetLatestCheck(Pair));
 
         clock.Now = retryAt;
@@ -909,6 +923,8 @@ public sealed class PromoCodeStoreTests : IDisposable
     private void RestoreVersionTwelve()
     {
         ReadScalar("""
+            ALTER TABLE checks ADD COLUMN retry_after_utc INTEGER;
+            ALTER TABLE checks ADD COLUMN fallback_retry_after_utc INTEGER;
             DROP TABLE source_checks;
             ALTER TABLE promo_codes DROP COLUMN sources;
             ALTER TABLE games RENAME TO pairs;

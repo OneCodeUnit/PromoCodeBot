@@ -299,7 +299,7 @@ public sealed class TelegramMenuTests : TelegramTestContext
         };
         Apply(Code("ALPHA"), stream);
         clock.Now = clock.Now.AddHours(1);
-        Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([stream], null)));
+        Assert.True(store.ApplySnapshot(Pair.Id, FirstDay.AddDays(1), 1, new PromoCodeSnapshot([stream], null) { ArchivedKeys = ["ALPHA"] }));
 
         await Command("/new");
         await Callback(ButtonData(api.Last("sendMessage"), "Zenless Zone Zero × Game8"));

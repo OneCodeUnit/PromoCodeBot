@@ -44,7 +44,7 @@ internal static class BotHost
         builder.Services.AddSingleton(new SqliteDatabase(config["Storage:DatabasePath"] ?? SqliteDatabase.DefaultPath, databaseKey));
         builder.Services.AddSingleton<PromoCodeStore>();
         builder.Services.AddSingleton<HourlyNotificationQueue>();
-        var game8Cookies = new CookieContainer();
+
         builder.Services.AddHttpClient<Game8PageClient>(client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);
@@ -54,12 +54,16 @@ internal static class BotHost
         {
             AllowAutoRedirect = false,
             UseCookies = true,
-            CookieContainer = game8Cookies,
+            CookieContainer = new CookieContainer(),
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli | DecompressionMethods.Deflate
         });
         builder.Services.AddSingleton<Game8PageParser>();
         builder.Services.AddSingleton<IPromoCodeSource, Game8Source>();
-        builder.Services.AddSingleton<FallbackSource>();
+        foreach (var site in new[] { "prydwen", "petithub" })
+        {
+            builder.Services.AddSingleton<IPromoCodeSource>(services =>
+                new CardSource(services.GetRequiredService<Game8PageClient>(), site));
+        }
         builder.Services.AddSingleton<ScheduledPromoCodeCheck>();
         builder.Services.AddHostedService<Worker>();
 

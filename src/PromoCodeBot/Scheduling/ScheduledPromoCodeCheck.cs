@@ -9,8 +9,7 @@ internal sealed class ScheduledPromoCodeCheck(
     PromoCodeStore store,
     DailyCheckSchedule schedule,
     TimeProvider timeProvider,
-    ILogger<ScheduledPromoCodeCheck> logger,
-    FallbackSource? fallback = null)
+    ILogger<ScheduledPromoCodeCheck> logger)
 {
     // Пять пауз занимают 21 час, оставляя время для шестой попытки до следующего цикла.
     private static ReadOnlySpan<int> AcceptedRetryHours => [1, 2, 4, 6, 8];
@@ -18,111 +17,93 @@ internal sealed class ScheduledPromoCodeCheck(
     private readonly Dictionary<string, IPromoCodeSource> sources =
         configuredSources.ToDictionary(source => source.SourceId, StringComparer.Ordinal);
 
-    /// <summary>Выполняет проверку по расписанию, сохраняет результат и возвращает срок следующего запуска.</summary>
-    /// <remarks>Сетевые и структурные ошибки записываются как сбой цикла; отмена приложения не считается ошибкой проверки.</remarks>
-    public async Task<DateTimeOffset> RunIfDueAsync(PromoGame pair, CancellationToken stoppingToken)
+    private sealed record Result(string Site, PromoCodeSnapshot? Snapshot, string? Error = null,
+        bool Accepted = false, DateTimeOffset? RetryAfter = null);
+
+    public async Task<DateTimeOffset> RunIfDueAsync(PromoGame game, CancellationToken token)
     {
-        stoppingToken.ThrowIfCancellationRequested();
-        if (!sources.TryGetValue(pair.SourceId, out var source))
+        token.ThrowIfCancellationRequested();
+        var pages = game.Pages.Where(page => sources.ContainsKey(page.SourceId)).ToArray();
+        if (pages.Length == 0)
         {
-            throw new InvalidOperationException($"No promo code source '{pair.SourceId}' is registered for pair '{pair.Id}'.");
+            throw new InvalidOperationException($"No sources for {game.Id}.");
         }
 
+        var delays = store.ReadDelays(game.Id);
         var now = timeProvider.GetUtcNow();
-        var latest = store.GetLatestCheck(pair.Id);
-        var check = schedule.Next(pair.Id, latest, now);
-        if (check.DueAt > now)
+        var check = schedule.Next(game.Id, store.GetLatestCheck(game.Id), now);
+        var due = Due(check);
+        if (due > now)
         {
-            return check.DueAt;
+            return due;
         }
 
-        PromoCodeSnapshot? snapshot = null;
-        string? failure = null;
-        DateTimeOffset? retryAfter = null;
-        var accepted = false;
-        var wafChallenge = false;
-        logger.LogInformation("Requesting promo codes for {GameId} from {SourceUrl}, cycle {CycleDate}, attempt {Attempt}.",
-            pair.Id, pair.SourceUrl, check.Date, check.Attempt);
-        try
+        var results = await Task.WhenAll(pages.Where(page => Allowed(page, check) <= now)
+            .Select(page => ReadAsync(game, page, token)));
+        token.ThrowIfCancellationRequested();
+        now = timeProvider.GetUtcNow();
+        check = schedule.CoalesceAtCompletion(game.Id, check, now);
+        foreach (var result in results)
         {
-            snapshot = await source.ReadSnapshotAsync(pair, stoppingToken);
-        }
-        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
-        {
-            failure = $"{pair.SourceName} request timed out.";
-        }
-        catch (Exception exception) when (exception is HttpRequestException or InvalidDataException)
-        {
-            failure = exception.Message;
-            accepted = exception is HttpRequestException { StatusCode: HttpStatusCode.Accepted };
-            wafChallenge = exception is SourceHttpException { IsWafChallenge: true };
-            retryAfter = (exception as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow());
+            var hours = result.Accepted && check.Attempt < DailyCheckSchedule.MaxAttempts
+                ? AcceptedRetryHours[check.Attempt - 1] : 1;
+            delays[result.Site] = new(result.Site, result.RetryAfter, result.Error == null ? null : now.AddHours(hours));
         }
 
-        stoppingToken.ThrowIfCancellationRequested();
-        var primaryFinishedAt = timeProvider.GetUtcNow();
-        var current = schedule.CoalesceAtCompletion(pair.Id, check, primaryFinishedAt);
-        var waitsPastCycle = retryAfter is { } primaryDue && primaryDue > primaryFinishedAt &&
-            schedule.CoalesceAtCompletion(pair.Id, current, primaryDue).Date > current.Date;
-        DateTimeOffset? fallbackRetryAfter = null;
-        if (snapshot is null && fallback is not null && (wafChallenge || check.Attempt >= 3 || waitsPastCycle) &&
-            (latest?.FallbackRetryAfter is not { } backupDue || backupDue <= primaryFinishedAt) &&
-            FallbackSource.For(pair) is { } backup)
+        var valid = results.Where(result => result.Snapshot != null).ToArray();
+        var failure = string.Join(" ", results.Select(result => result.Error));
+        if (valid.Length > 0)
         {
-            logger.LogWarning("Check for {GameId}, attempt {Attempt} failed: {Reason} Trying fallback {SourceUrl}.",
-                pair.Id, check.Attempt, failure, backup.SourceUrl);
+            var snapshot = CatalogMerge.Combine(valid.Select(result => (result.Site, result.Snapshot!)), now,
+                () => logger.LogWarning("Conflicting code status for {GameId}.", game.Id));
             try
             {
-                var result = await fallback.ReadSnapshotAsync(backup, stoppingToken);
-                var receivedAt = timeProvider.GetUtcNow();
-                if (!result.Codes.Any(code => code.IsActiveAt(receivedAt)))
+                store.ApplySnapshot(game.Id, check.Date, check.Attempt, snapshot, delays.Values.ToArray());
+                return Due(schedule.Next(game.Id, store.GetLatestCheck(game.Id), timeProvider.GetUtcNow()));
+            }
+            catch (InvalidDataException ex)
+            {
+                failure = ex.Message;
+                foreach (var item in valid)
                 {
-                    throw new InvalidDataException("Fallback returned only expired codes.");
-                }
-                stoppingToken.ThrowIfCancellationRequested();
-                var completed = schedule.CoalesceAtCompletion(pair.Id, check, receivedAt);
-                store.ApplySnapshot(pair.Id, completed.Date, completed.Attempt, result, isFallback: true, retryAfter: retryAfter);
-                logger.LogInformation("Received and parsed fallback promo codes for {GameId} from {SourceUrl}: {CodeCount} codes.",
-                    pair.Id, backup.SourceUrl, result.Codes.Count);
-                return schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;
-            }
-            catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
-            {
-                failure += $" {backup.SourceName} request timed out.";
-            }
-            catch (Exception exception) when (exception is HttpRequestException or InvalidDataException)
-            {
-                failure += $" {backup.SourceName}: {exception.Message}";
-                fallbackRetryAfter = (exception as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow());
-            }
-            stoppingToken.ThrowIfCancellationRequested();
-        }
-
-        var finishedAt = timeProvider.GetUtcNow();
-        check = schedule.CoalesceAtCompletion(pair.Id, check, finishedAt);
-        if (snapshot is not null)
-        {
-            logger.LogInformation("Received and parsed promo codes for {GameId}, cycle {CycleDate}, attempt {Attempt}: {CodeCount} codes.",
-                pair.Id, check.Date, check.Attempt, snapshot.Codes.Count);
-            store.ApplySnapshot(pair.Id, check.Date, check.Attempt, snapshot, retryAfter: retryAfter);
-        }
-        else
-        {
-            DateTimeOffset? retryAt = null;
-            if (check.Attempt < DailyCheckSchedule.MaxAttempts)
-            {
-                var hours = accepted ? AcceptedRetryHours[check.Attempt - 1] : 1;
-                retryAt = finishedAt.AddHours(hours);
-                if (retryAfter > retryAt)
-                {
-                    retryAt = retryAfter;
+                    delays[item.Site] = new(item.Site, null, now.AddHours(1));
                 }
             }
-            logger.LogWarning("Promo code check for {GameId}, cycle {CycleDate}, attempt {Attempt} failed: {Reason}",
-                pair.Id, check.Date, check.Attempt, failure);
-            store.RecordCheckFailure(pair.Id, check.Date, check.Attempt, retryAt, failure!, retryAfter, fallbackRetryAfter);
         }
 
-        return schedule.Next(pair.Id, store.GetLatestCheck(pair.Id), timeProvider.GetUtcNow()).DueAt;
+        var retry = check.Attempt < DailyCheckSchedule.MaxAttempts
+            ? pages.Min(page => Allowed(page, check with { Attempt = check.Attempt + 1 })) : (DateTimeOffset?)null;
+        store.RecordCheckFailure(game.Id, check.Date, check.Attempt, retry, failure, delays.Values.ToArray());
+        return Due(schedule.Next(game.Id, store.GetLatestCheck(game.Id), timeProvider.GetUtcNow()));
+
+        DateTimeOffset Due(ScheduledCheck slot) => pages.Min(page => Allowed(page, slot));
+
+        DateTimeOffset Allowed(SourcePage page, ScheduledCheck slot)
+        {
+            var limit = delays.GetValueOrDefault(page.SourceId);
+            var at = slot.DueAt;
+            if (slot.Attempt > 1 && limit?.NextAttempt is { } next && next > at)
+            {
+                at = next;
+            }
+            return limit?.RetryAfter is { } server && server > at ? server : at;
+        }
+    }
+
+    private async Task<Result> ReadAsync(PromoGame game, SourcePage page, CancellationToken token)
+    {
+        var site = page.SourceId;
+        try
+        {
+            return new(site, await sources[site].ReadSnapshotAsync(game, token));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidDataException ||
+            ex is OperationCanceledException && !token.IsCancellationRequested)
+        {
+            var reason = ex is OperationCanceledException ? $"{page.SourceName} request timed out." : ex.Message;
+            logger.LogWarning("Check for {GameId} on {Site} failed: {Reason}", game.Id, site, reason);
+            return new(site, null, reason, ex is HttpRequestException { StatusCode: HttpStatusCode.Accepted },
+                (ex as SourceHttpException)?.RetryAfter(timeProvider.GetUtcNow()));
+        }
     }
 }

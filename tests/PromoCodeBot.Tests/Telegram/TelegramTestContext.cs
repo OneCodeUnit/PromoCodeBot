@@ -146,7 +146,7 @@ public abstract class TelegramTestContext : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             var url = request.RequestUri!;
-            requested.Add(url);
+            lock (requested) requested.Add(url);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(pages[url], Encoding.UTF8, "text/html")

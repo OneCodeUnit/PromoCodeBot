@@ -43,3 +43,8 @@ WHERE retry_after_utc IS NOT NULL AND cycle_date = (SELECT MAX(cycle_date) FROM 
 INSERT INTO source_checks
 SELECT game_id, CASE game_id WHEN 'petit-planet' THEN 'petithub' ELSE 'prydwen' END, fallback_retry_after_utc, NULL
 FROM checks c WHERE fallback_retry_after_utc IS NOT NULL AND cycle_date = (SELECT MAX(cycle_date) FROM checks WHERE game_id = c.game_id);
+
+UPDATE checks SET next_attempt_utc = finished_utc
+WHERE result = 'retry' AND retry_after_utc = next_attempt_utc;
+ALTER TABLE checks DROP COLUMN retry_after_utc;
+ALTER TABLE checks DROP COLUMN fallback_retry_after_utc;
