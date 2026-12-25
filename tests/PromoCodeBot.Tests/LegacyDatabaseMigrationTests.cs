@@ -13,6 +13,22 @@ public sealed class LegacyDatabaseMigrationTests : IDisposable
     private readonly string directory = Directory.CreateTempSubdirectory("promocodebot-legacy-").FullName;
     private string DatabasePath => Path.Combine(directory, "bot.sqlite");
 
+    [Fact]
+    public void VersionTwelveKeepsSharedPlansAtDifferentPositions()
+    {
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Storage", "catalog-v12.sqlite"), DatabasePath);
+        var db = new SqliteDatabase(DatabasePath, "promocodebot-store-test-key");
+        using var pool = db.CreateConnection();
+        Assert.Equal(12L, ReadScalar(db, "PRAGMA user_version;"));
+        db.Initialize(Moscow, Zzz, Planet);
+        Assert.Null(ReadScalar(db, "PRAGMA foreign_key_check;"));
+        Assert.Equal(2L, ReadScalar(db, "SELECT COUNT(*) FROM subscriptions;"));
+        Assert.Equal(1L, ReadScalar(db, "SELECT COUNT(*) FROM delivery_payloads;"));
+        Assert.Equal(1L, ReadScalar(db, "SELECT SUM(next_part) FROM delivery_plans;"));
+        Assert.Equal(17L, ReadScalar(db, "SELECT local_hour FROM notification_hours;"));
+        SqliteConnection.ClearPool(pool);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

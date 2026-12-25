@@ -10,7 +10,7 @@
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="../../src/PromoCodeBot/PromoCodeBot.csproj" />
     <None Include="../Fixtures/Game8/*.html" Link="Fixtures/Game8/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../Fixtures/Storage/catalog-v7.sqlite" Link="Fixtures/Storage/catalog-v7.sqlite" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Fixtures/Storage/catalog-v*.sqlite" Link="Fixtures/Storage/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>
