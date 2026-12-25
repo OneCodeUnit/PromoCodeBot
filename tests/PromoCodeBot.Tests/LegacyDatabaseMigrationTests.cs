@@ -26,6 +26,15 @@ public sealed class LegacyDatabaseMigrationTests : IDisposable
         Assert.Equal(1L, ReadScalar(db, "SELECT COUNT(*) FROM delivery_payloads;"));
         Assert.Equal(1L, ReadScalar(db, "SELECT SUM(next_part) FROM delivery_plans;"));
         Assert.Equal(17L, ReadScalar(db, "SELECT local_hour FROM notification_hours;"));
+        db.Initialize(Moscow, Zzz, Planet);
+        var store = new PromoCodeStore(db, new TimerClock(new DateTimeOffset(2031, 4, 10, 0, 0, 0, TimeSpan.Zero)), Moscow);
+        var resumed = store.GetDeliveryPart((long)ReadScalar(db, "SELECT id FROM delivery_plans WHERE next_part = 1;")!)!;
+        Assert.Contains("<code>SECOND</code>", resumed.Html);
+        Assert.Contains("code=SECOND", resumed.Html);
+        Assert.DoesNotContain("SAME", resumed.Html);
+        var first = store.GetDeliveryPart((long)ReadScalar(db, "SELECT id FROM delivery_plans WHERE next_part = 0;")!)!;
+        Assert.Contains("code=SAME", first.Html);
+        Assert.Equal(0L, ReadScalar(db, "SELECT COUNT(*) FROM delivery_payloads WHERE body LIKE '%Link%';"));
         SqliteConnection.ClearPool(pool);
     }
 

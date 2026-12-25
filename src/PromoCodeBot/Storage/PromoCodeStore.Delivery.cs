@@ -6,7 +6,7 @@ using PromoCodeBot.Catalog;
 namespace PromoCodeBot.Storage;
 
 internal sealed record DeliveryItem(DeliveryCode Identity, PromoCode Code);
-internal sealed record DeliveryFragment(DeliveryCode Identity, string Text, string Link);
+internal sealed record DeliveryFragment(DeliveryCode Identity, string Text);
 internal sealed record DeliveryDraft(string Heading, DeliveryFragment[][] Parts);
 internal sealed record DeliverySlot(long Id, DateTimeOffset DueAt);
 internal sealed record DeliveryPart(long PlanId, Subscription Subscription, int Index, int Count, int Failures, string? Html);

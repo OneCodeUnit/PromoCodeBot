@@ -1,3 +1,6 @@
+using System.Text.Json;
+using PromoCodeBot.Catalog;
+using PromoCodeBot.Telegram;
 using Microsoft.Data.Sqlite;
 using PromoCodeBot.Scheduling;
 
@@ -5,6 +8,37 @@ namespace PromoCodeBot.Storage;
 
 public sealed partial class SqliteDatabase
 {
+    private static void UpgradePlans(SqliteTransaction transaction, PromoGame[] games)
+    {
+        using var select = transaction.Command("""
+            SELECT DISTINCT d.id, s.game_id FROM delivery_payloads d
+            JOIN delivery_plans p ON p.payload_id = d.id JOIN subscriptions s ON s.id = p.subscription_id
+            WHERE json_type(d.body, '$.Parts[0][0].Link') IS NOT NULL;
+            """);
+        using var reader = select.ExecuteReader();
+        var rows = new List<(long Id, string Game)>();
+        while (reader.Read()) rows.Add((reader.GetInt64(0), reader.GetString(1)));
+        reader.Close();
+
+        foreach (var (id, gameId) in rows)
+        {
+            var game = games.Single(g => g.Id == gameId);
+            using var load = transaction.Command("SELECT body FROM delivery_payloads WHERE id = $id;", ("$id", id));
+            var old = JsonSerializer.Deserialize<DeliveryDraft>((string)load.ExecuteScalar()!)!;
+            var (draft, positions) = TelegramCards.UpgradeDraft(game, old);
+            using var update = transaction.Command("""
+                INSERT INTO delivery_payloads(body) VALUES ($body) ON CONFLICT(body) DO NOTHING;
+                UPDATE delivery_plans SET payload_id = (SELECT id FROM delivery_payloads WHERE body = $body),
+                    next_part = json_extract($positions, '$[' || next_part || ']')
+                WHERE payload_id = $id AND subscription_id IN (SELECT id FROM subscriptions WHERE game_id = $game);
+                DELETE FROM delivery_payloads WHERE id = $id AND NOT EXISTS
+                    (SELECT 1 FROM delivery_plans WHERE payload_id = $id);
+                """, ("$body", JsonSerializer.Serialize(draft)), ("$positions", JsonSerializer.Serialize(positions)),
+                ("$game", gameId), ("$id", id));
+            update.ExecuteNonQuery();
+        }
+    }
+
     private static void RoundLegacyDeliveryTimes(SqliteTransaction transaction, TimeZoneInfo timeZone)
     {
         // Старые почасовые задания приводятся к следующей границе часа в локальном часовом поясе.

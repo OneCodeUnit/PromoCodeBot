@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using PromoCodeBot.Catalog;
+using PromoCodeBot.Storage;
 
 namespace PromoCodeBot.Telegram;
 
@@ -17,6 +18,70 @@ internal static partial class TelegramCards
         "(?<name>(?:[A-Za-z '-]|&#39;)+)" +
         $"(?<quantity>{Escape(" ×")}[0-9,]+)$",
         RegexOptions.Multiline | RegexOptions.NonBacktracking);
+
+    // Сохраняем границы исходных частей. Одну часть можно разбить, но нельзя
+    // объединять её с соседней: получатели могли подтвердить разное число частей.
+    internal static (DeliveryDraft Draft, int[] Positions) UpgradeDraft(PromoGame game, DeliveryDraft old)
+    {
+        var heading = old.Heading.Replace($" {Escape("×")} Game8", "", StringComparison.Ordinal);
+        var positions = new int[old.Parts.Length];
+        var pages = new List<DeliveryFragment[]>();
+        for (var index = 0; index < old.Parts.Length; index++)
+        {
+            positions[index] = pages.Count;
+            var page = new List<DeliveryFragment>();
+            var length = Visible(heading);
+            var bytes = Encoding.UTF8.GetByteCount(heading);
+            foreach (var fragment in old.Parts[index])
+            {
+                var html = fragment.Text;
+                if (html.StartsWith("<code>", StringComparison.Ordinal) && html.IndexOf("</code>", StringComparison.Ordinal) is > 6 and var end)
+                {
+                    var code = html[6..end];
+                    if (code.Equals(fragment.Identity.Key, StringComparison.OrdinalIgnoreCase) && RedemptionLink(game, code) is { } url)
+                    {
+                        html = html.Insert(end + 7, $"{Escape(" · ")}<a href=\"{Escape(url.AbsoluteUri)}\">Активировать</a>");
+                    }
+                }
+
+                if (Visible(heading) + 2 + Visible(html) > MessageLimit ||
+                    Encoding.UTF8.GetByteCount(heading) + 2 + Encoding.UTF8.GetByteCount(html) > HtmlByteLimit)
+                {
+                    // Прежний блок помещался целиком. Выносим строку кода отдельно.
+                    var split = html.IndexOf('\n');
+                    if (split < 0) throw new InvalidDataException("Oversized legacy fragment.");
+                    Append(fragment with { Text = html[..split] });
+                    Append(fragment with { Text = html[(split + 1)..] });
+                }
+                else
+                {
+                    Append(fragment with { Text = html });
+                }
+            }
+            pages.Add(page.ToArray());
+
+            void Append(DeliveryFragment fragment)
+            {
+                var size = Visible(fragment.Text) + 2;
+                var encoded = Encoding.UTF8.GetByteCount(fragment.Text) + 2;
+                if (length + size > MessageLimit || bytes + encoded > HtmlByteLimit)
+                {
+                    pages.Add(page.ToArray());
+                    page.Clear();
+                    length = Visible(heading);
+                    bytes = Encoding.UTF8.GetByteCount(heading);
+                }
+                page.Add(fragment);
+                length += size;
+                bytes += encoded;
+            }
+        }
+
+        return (new DeliveryDraft(heading, pages.ToArray()), positions);
+
+        static int Visible(string value) =>
+            WebUtility.HtmlDecode(SavedFormatting.Replace(SavedAnchor.Replace(value, "$2"), "")).Length;
+    }
 
     /// <summary>Применяет правила отображения к сохранённым частям рассылки.</summary>
     public static string PrepareSavedHtml(PromoGame pair, string html)

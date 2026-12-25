@@ -66,6 +66,10 @@ public sealed partial class SqliteDatabase
             register.ExecuteNonQuery();
         }
 
+        if (version < 13)
+        {
+            UpgradePlans(transaction, games);
+        }
         SqlMigration("Game8Archive")(transaction, timeZone);
         transaction.Commit();
     }

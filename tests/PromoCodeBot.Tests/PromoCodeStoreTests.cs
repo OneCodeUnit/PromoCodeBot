@@ -368,7 +368,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         var jobs = store.GetDueImmediateDeliveries(10);
         Assert.Equal([zzzSubscription, secondSubscription], jobs.Select(job => job.Subscription));
         store.PlanDelivery([jobs[0]], (_, items) => new DeliveryDraft("Heading",
-            [[new DeliveryFragment(Assert.Single(items).Identity, "<code>SAME</code>", "Saved link")]]));
+            [[new DeliveryFragment(Assert.Single(items).Identity, "<code>SAME</code>")]]));
         var savedPlan = Assert.IsType<DeliverySlot>(store.GetNextDeliveryPlan());
         var planPart = Assert.IsType<DeliveryPart>(store.GetDeliveryPart(savedPlan.Id));
         RestoreVersionSevenCatalog("game8", "source2");
@@ -1094,7 +1094,7 @@ public sealed class PromoCodeStoreTests : IDisposable
         foreach (var job in store.GetDueImmediateDeliveries(2))
         {
             store.PlanDelivery([job], (_, items) => new DeliveryDraft("Heading",
-                [[new DeliveryFragment(Assert.Single(items).Identity, "text", "link")]]));
+                [[new DeliveryFragment(Assert.Single(items).Identity, "text")]]));
         }
 
         Assert.Equal(1L, ReadScalar("SELECT count(*) FROM delivery_payloads;"));

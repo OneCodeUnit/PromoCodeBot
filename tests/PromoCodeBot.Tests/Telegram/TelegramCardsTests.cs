@@ -126,9 +126,8 @@ public sealed class TelegramCardsTests : TelegramTestContext
             var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes, [new(new DeliveryCode(code.Key, 1), code)]);
             var fragment = Assert.Single(Assert.Single(draft.Parts));
             var textCard = Assert.Single(TelegramCards.Render("Codes", pair, [code]));
-            var linkCard = Assert.Single(TelegramCards.Render("Codes", pair, [code]));
 
-            foreach (var html in new[] { textCard, fragment.Text, linkCard, fragment.Link })
+            foreach (var html in new[] { textCard, fragment.Text })
             {
                 var markup = XElement.Parse($"<root>{html}</root>");
                 var quartz = pair.Game == GameId.PetitPlanet ? "💎 Кварц" : "🎁 Quartz";
@@ -158,7 +157,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
             $"{WebUtility.HtmlEncode("📘 ")}<a href=\"https://game8.co/item\">{WebUtility.HtmlEncode("Senior Investigator Log ×1,200")}</a>\n" +
             WebUtility.HtmlEncode("🎁 Energy Transfer Fluid ×2");
         store.PlanDelivery([job], (_, items) => new DeliveryDraft("Welcome",
-            [[new DeliveryFragment(items[0].Identity, html, html)]]));
+            [[new DeliveryFragment(items[0].Identity, html)]]));
 
         using var worker = CreateDeliveryWorker(ReopenStore());
         await worker.RunOneAsync(TestContext.Current.CancellationToken);
@@ -187,7 +186,7 @@ public sealed class TelegramCardsTests : TelegramTestContext
         var job = Assert.Single(store.GetDueImmediateDeliveries(10));
         var legacyHtml = $"<a href=\"{PetitPlanet.GetRedemptionUrl(code.Code)}\">ALPHA</a> <a href=\"{href}\">Energy &amp; Power ×2</a>";
         store.PlanDelivery([job], (_, items) => new DeliveryDraft("Welcome",
-            [[new DeliveryFragment(items[0].Identity, legacyHtml, legacyHtml)]]));
+            [[new DeliveryFragment(items[0].Identity, legacyHtml)]]));
         using var worker = CreateDeliveryWorker(ReopenStore());
         await worker.RunOneAsync(TestContext.Current.CancellationToken);
 
@@ -234,21 +233,19 @@ public sealed class TelegramCardsTests : TelegramTestContext
         var cards = TelegramCards.Render("Коды", pair, codes);
         var draft = TelegramCards.Plan(pair, DeliveryKind.NewCodes,
             codes.Select(code => new DeliveryItem(new DeliveryCode(code.Key, 1), code)).ToArray());
-        var linkedParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Link))).ToArray();
         var textParts = draft.Parts.Select(part => draft.Heading + "\n\n" + string.Join("\n\n", part.Select(item => item.Text))).ToArray();
         var expectedLinks = codes.Select(code => pair.GetRedemptionUrl(code.Code).AbsoluteUri);
 
         Assert.True(cards.Count > 1);
         Assert.True(draft.Parts.Length > 1);
         Assert.Equal(expectedLinks, Links(cards));
-        Assert.Equal(expectedLinks, Links(linkedParts));
         Assert.Equal(expectedLinks, Links(textParts));
-        foreach (var parts in new[] { cards, linkedParts, textParts })
+        foreach (var parts in new[] { cards, textParts })
         {
             var displayedText = string.Join("\n", parts.Select(part => XElement.Parse($"<root>{part}</root>").Value));
             Assert.All(codes, code => Assert.Contains(Assert.Single(code.Rewards).DisplayText + "\n", displayedText + "\n"));
         }
-        Assert.All(cards.Concat(linkedParts).Concat(textParts),
+        Assert.All(cards.Concat(textParts),
             html => Assert.InRange(Encoding.UTF8.GetByteCount(html), 1, TelegramCards.HtmlByteLimit));
 
         var oversized = pair with { RedemptionUrlTemplate = $"https://example.test/redeem?token={new string('a', 3000)}&code={{code}}" };

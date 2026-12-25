@@ -87,7 +87,6 @@ internal static partial class TelegramCards
 
     public static DeliveryDraft Plan(PromoGame pair, DeliveryKind kind, IReadOnlyList<DeliveryItem> items)
     {
-        // План хранит обе версии каждого фрагмента, чтобы формат подписки можно было применить при отправке.
         var title = $"{pair.GameName} — {(kind == DeliveryKind.Welcome ? "действующие коды" : "новые коды")}";
         var heading = $"<b>{Escape(title)}</b>";
         var limit = MessageLimit - title.Length - 2;
@@ -101,22 +100,19 @@ internal static partial class TelegramCards
         var page = new List<DeliveryFragment>();
         var length = 0;
         var textBytes = 0;
-        var linkBytes = 0;
         foreach (var item in items)
         {
             var text = CodeBlock(pair, item.Code).SelectMany(line => RenderLine(line, limit)).ToArray();
-            var link = text;
             var wholeText = JoinLines(text);
-            var wholeLink = JoinLines(link);
-            if (wholeText.Length <= limit && wholeText.HtmlBytes <= byteLimit && wholeLink.HtmlBytes <= byteLimit)
+            if (wholeText.Length <= limit && wholeText.HtmlBytes <= byteLimit)
             {
-                Add(item.Identity, wholeText, wholeLink);
+                Add(item.Identity, wholeText);
                 continue;
             }
 
             for (var index = 0; index < text.Length; index++)
             {
-                Add(item.Identity, text[index], link[index]);
+                Add(item.Identity, text[index]);
             }
         }
 
@@ -127,29 +123,26 @@ internal static partial class TelegramCards
 
         return new DeliveryDraft(heading, pages.ToArray());
 
-        void Add(DeliveryCode identity, Rendered text, Rendered link)
+        void Add(DeliveryCode identity, Rendered text)
         {
             if (length > 0 && (length + 2 + text.Length > limit ||
-                textBytes + 2 + text.HtmlBytes > byteLimit || linkBytes + 2 + link.HtmlBytes > byteLimit))
+                textBytes + 2 + text.HtmlBytes > byteLimit))
             {
                 pages.Add(page.ToArray());
                 page.Clear();
                 length = 0;
                 textBytes = 0;
-                linkBytes = 0;
             }
 
             if (length > 0)
             {
                 length += 2;
                 textBytes += 2;
-                linkBytes += 2;
             }
 
-            page.Add(new DeliveryFragment(identity, text.Html, link.Html));
+            page.Add(new DeliveryFragment(identity, text.Html));
             length += text.Length;
             textBytes += text.HtmlBytes;
-            linkBytes += link.HtmlBytes;
         }
     }
 
