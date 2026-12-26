@@ -8,3 +8,6 @@
 **/bin
 **/obj
 **/.env*
+
+!.ci-publish/
+!.ci-publish/**

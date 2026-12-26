@@ -1,208 +1,89 @@
 name: CI
-
 on:
   push:
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
-    outputs:
-      badges: ${{ steps.badges.outputs.ready }}
-      release-version: ${{ steps.release.outputs.version }}
-      revision: ${{ steps.release.outputs.revision }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 11.0.x
-      - run: dotnet restore --no-http-cache -p:ContinuousIntegrationBuild=true
-      - run: dotnet build -c Release --no-restore -p:ContinuousIntegrationBuild=true
-      - id: tests
-        run: dotnet test -c Release --no-build --logger "trx;LogFileName=tests.trx" --collect "Code Coverage;Format=cobertura" --results-directory TestResults/review
-      - name: Save Cobertura coverage
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-coverage
-          path: TestResults/review/**/*.cobertura.xml
-          if-no-files-found: error
-          retention-days: 7
-      - name: Resolve Linux container dependencies
-        id: nuget
-        shell: bash
-        run: |
-          dotnet restore src/PromoCodeBot/PromoCodeBot.csproj -r linux-x64 --no-http-cache \
-            -p:Configuration=Release -p:SelfContained=false -p:ContinuousIntegrationBuild=true -p:UseAppHost=false
-          hash=$(jq -ce '.targets["net11.0/linux-x64"] | keys' src/PromoCodeBot/obj/project.assets.json | sha256sum)
-          printf 'hash=%s\n' "${hash%% *}" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v4
-      - name: Build Linux container
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64
-          pull: true
-          load: true
-          tags: promocodebot:ci
-          build-args: NUGET_DEPENDENCIES_HASH=${{ steps.nuget.outputs.hash }}
-          cache-from: type=gha,scope=promocodebot-linux-amd64
-          cache-to: type=gha,scope=promocodebot-linux-amd64,mode=max
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-      - name: Scan the built image for fixable high and critical vulnerabilities
-        id: scan
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: promocodebot:ci
-          scanners: vuln
-          format: json
-          output: TestResults/review/trivy.json
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-      - name: List security findings
-        if: ${{ !cancelled() && steps.scan.outcome != 'skipped' }}
-        run: |
-          jq -r '.Results[] | .Target as $target | .Vulnerabilities[]? |
-            [$target, .Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv' TestResults/review/trivy.json
-      - name: Start the container as non-root and check the encrypted database
-        shell: bash
-        run: |
-          docker run --rm -i --network none --entrypoint /bin/sh promocodebot:ci -s < tests/container-smoke.sh
-      - name: Select a release tag
-        id: release
-        if: github.event_name == 'push' && github.ref_type == 'tag'
-        shell: bash
-        run: |
-          number='(0|[1-9][0-9]*)'
-          identifier='(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)'
-          pattern="^v$number\\.$number\\.$number(-$identifier(\\.$identifier)*)?$"
-          version=${GITHUB_REF_NAME#v}
-          if [[ $GITHUB_REF_NAME =~ $pattern && ${#version} -le 128 ]]; then
-            printf 'version=%s\nrevision=%s\n' "$version" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Save the checked container
-        if: steps.release.outputs.version != ''
-        shell: bash
-        run: docker save promocodebot:ci | gzip -1 > "$RUNNER_TEMP/promocodebot-image.tar.gz"
-      - uses: actions/upload-artifact@v7
-        if: steps.release.outputs.version != ''
-        with:
-          name: promocodebot-container
-          path: ${{ runner.temp }}/promocodebot-image.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-      - name: Generate badges for the current master revision
-        id: badges
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
-        shell: pwsh
-        run: |
-          if ((git rev-parse HEAD) -ne (git rev-parse origin/master)) { return }
-          ./.github/scripts/badges.ps1 -Tests '${{ steps.tests.outcome }}' -Scan '${{ steps.scan.outcome }}'
-          'ready=true' >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-pages-artifact@v5
-        if: ${{ !cancelled() && steps.badges.outputs.ready == 'true' }}
-        with:
-          path: artifacts/pages
-
-  badges:
-    needs: build-and-test
-    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && needs.build-and-test.outputs.badges == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-      contents: read
-    environment: github-pages
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    steps:
-      - name: Check that master has not advanced
-        id: current
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)
-          if [[ "$head" == "$GITHUB_SHA" ]]; then echo "deploy=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/deploy-pages@v5
-        if: steps.current.outputs.deploy == 'true'
+  verify:
+    uses: OneCodeUnit/GitHubActions/.github/workflows/dotnet-bot.yml@422766470a71a20bfce81ff82070ac128979672d
+    with:
+      target: PromoCodeBot.slnx
+      project: src/PromoCodeBot/PromoCodeBot.csproj
 
   publish:
-    runs-on: ubuntu-latest
-    needs: build-and-test
-    if: needs.build-and-test.outputs.release-version != ''
-    concurrency:
-      group: promocodebot-ghcr-publish
-      queue: max
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
       packages: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: promocodebot-container
-          path: ${{ runner.temp }}
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish the checked image
-        shell: bash
-        env:
-          VERSION: ${{ needs.build-and-test.outputs.release-version }}
-          REVISION: ${{ needs.build-and-test.outputs.revision }}
-        run: |
-          docker load --input "$RUNNER_TEMP/promocodebot-image.tar.gz"
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          for tag in "$VERSION" "sha-$REVISION"; do
-            docker tag promocodebot:ci "$image:$tag"
-            docker push "$image:$tag"
-          done
-      - name: Promote the highest stable version to latest
-        if: ${{ !contains(needs.build-and-test.outputs.release-version, '-') }}
-        shell: bash
-        env:
-          VERSION: ${{ needs.build-and-test.outputs.release-version }}
-        run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          published_tags=$(skopeo list-tags --retry-times 3 --authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json" "docker://$image" |
-            jq -r '.Tags[]')
-          if ! grep -Fxq -- "$VERSION" <<< "$published_tags"; then
-            printf 'Published tag %s is missing from GHCR.\n' "$VERSION" >&2
-            exit 1
-          fi
+    uses: OneCodeUnit/GitHubActions/.github/workflows/docker-publish.yml@422766470a71a20bfce81ff82070ac128979672d
 
-          number='(0|[1-9][0-9]*)'
-          stable_pattern="^${number}[.]${number}[.]${number}$"
-          highest=$(awk -v pattern="$stable_pattern" '$0 ~ pattern' <<< "$published_tags" | LC_ALL=C sort -V | tail -n 1)
-          if [[ $highest != "$VERSION" ]]; then
-            printf 'Skipping latest promotion for %s. Highest published stable tag: %s\n' "$VERSION" "$highest"
-            exit 0
-          fi
-
-          docker tag "$image:$VERSION" "$image:latest"
-          docker push "$image:latest"
-
-  refresh-badges:
-    needs: [build-and-test, publish]
-    if: github.ref_type == 'tag' && !contains(needs.build-and-test.outputs.release-version, '-')
+  badges:
+    needs: [verify, publish]
+    if: >-
+      !cancelled() &&
+      ((github.ref == 'refs/heads/master' && github.event_name != 'pull_request') ||
+       (needs.publish.result == 'success' && !contains(github.ref_name, '-')))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      actions: write
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment: github-pages
+    concurrency:
+      group: pages
+      queue: max
     steps:
-      - name: Refresh Pages from master after publishing a stable release
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Select diagnostics for current master
+        id: source
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref master
+        run: |
+          head=$(git rev-parse HEAD)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            run=$(gh run list --workflow ci.yml --branch master --commit "$head" --event push --status completed --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            if [[ -z "$run" ]]; then echo "::notice::Waiting for master checks"; exit 0; fi
+          else
+            [[ "$GITHUB_SHA" == "$head" ]] || exit 0
+            run=$GITHUB_RUN_ID
+          fi
+          git fetch --tags --depth=1 --no-recurse-submodules "https://github.com/$GITHUB_REPOSITORY.git"
+          gh run download "$run" -n diagnostics -D TestResults
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Generate badges
+        if: steps.source.outputs.ready == 'true'
+        shell: pwsh
+        run: |
+          $state = Get-Content TestResults/review/status.txt
+          ./.github/scripts/badges.ps1 -Tests $state[0] -Scan $state[1]
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.source.outputs.ready == 'true'
+        with:
+          path: artifacts/pages
+      - name: Confirm master revision
+        id: current
+        if: steps.source.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha) == "$(git rev-parse HEAD)" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/deploy-pages@v5
+        if: steps.current.outputs.deploy == 'true'
