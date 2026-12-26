@@ -36,10 +36,10 @@ function Write-Badge([string]$Name, [string]$Label, [string]$Value, [string]$Col
 $green = '188049'
 $red = 'ba3232'
 $gray = '68717c'
-$trx = Join-Path $Results 'tests.trx'
+$trx = Get-ChildItem -Path $Results -Filter '*.trx' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
 $counts = $null
-if (Test-Path $trx) {
-    $counts = ([xml](Get-Content $trx -Raw)).TestRun.ResultSummary.Counters
+if ($trx) {
+    $counts = ([xml](Get-Content -LiteralPath $trx.FullName -Raw)).TestRun.ResultSummary.Counters
 }
 if ([int]$counts.total -gt 0 -and $Tests -in 'success','failure') {
     $color = if ($Tests -eq 'failure') { $red } elseif ($counts.passed -eq $counts.total) { $green } else { 'a66800' }
