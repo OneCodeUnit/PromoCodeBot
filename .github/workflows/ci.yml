@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   verify:
-    uses: OneCodeUnit/GitHubActions/.github/workflows/dotnet-bot.yml@422766470a71a20bfce81ff82070ac128979672d # v1.0.0
+    uses: OneCodeUnit/GitHubActions/.github/workflows/dotnet-bot.yml@latest
     with:
       target: PromoCodeBot.slnx
       project: src/PromoCodeBot/PromoCodeBot.csproj
@@ -26,7 +26,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: OneCodeUnit/GitHubActions/.github/workflows/docker-publish.yml@422766470a71a20bfce81ff82070ac128979672d # v1.0.0
+    uses: OneCodeUnit/GitHubActions/.github/workflows/docker-publish.yml@latest
 
   badges:
     needs: [verify, publish]

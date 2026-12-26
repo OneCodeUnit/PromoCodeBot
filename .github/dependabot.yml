@@ -4,11 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    groups:
-      shared-workflows:
-        patterns:
-          - "OneCodeUnit/GitHubActions"
-          - "OneCodeUnit/GitHubActions/.github/workflows/*"
+    ignore:
+      - dependency-name: "OneCodeUnit/GitHubActions"
+      - dependency-name: "OneCodeUnit/GitHubActions/.github/workflows/*"
 
   - package-ecosystem: nuget
     directory: /
