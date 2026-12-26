@@ -3,7 +3,12 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
+    groups:
+      shared-workflows:
+        patterns:
+          - "OneCodeUnit/GitHubActions"
+          - "OneCodeUnit/GitHubActions/.github/workflows/*"
 
   - package-ecosystem: nuget
     directory: /
