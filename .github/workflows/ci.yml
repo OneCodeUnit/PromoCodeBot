@@ -15,12 +15,14 @@ concurrency:
 
 jobs:
   verify:
-    uses: OneCodeUnit/GitHubActions/.github/workflows/dotnet-bot.yml@latest
+    name: CI
+    uses: OneCodeUnit/GitHubActions/.github/workflows/docker-verify.yml@latest
     with:
       target: PromoCodeBot.slnx
       project: src/PromoCodeBot/PromoCodeBot.csproj
 
   publish:
+    name: CI
     needs: verify
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -29,6 +31,7 @@ jobs:
     uses: OneCodeUnit/GitHubActions/.github/workflows/docker-publish.yml@latest
 
   badges:
+    name: CI / Update badges
     needs: [verify, publish]
     if: >-
       !cancelled() &&
