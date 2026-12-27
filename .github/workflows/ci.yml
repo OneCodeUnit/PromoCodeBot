@@ -22,7 +22,8 @@ jobs:
       project: src/PromoCodeBot/PromoCodeBot.csproj
 
   publish:
-    name: CI
+    # Skipped calls only display the caller name.
+    name: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'CI' || 'CI / Publish Docker image' }}
     needs: verify
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
