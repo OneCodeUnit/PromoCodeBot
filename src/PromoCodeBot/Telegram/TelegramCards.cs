@@ -87,7 +87,9 @@ internal static partial class TelegramCards
 
     public static DeliveryDraft Plan(PromoGame pair, DeliveryKind kind, IReadOnlyList<DeliveryItem> items)
     {
-        var title = $"{pair.GameName} — {(kind == DeliveryKind.Welcome ? "действующие коды" : "новые коды")}";
+        var title = kind == DeliveryKind.Welcome
+            ? $"Активные коды для {pair.GameName}"
+            : $"Промокоды для {pair.GameName}";
         var heading = $"<b>{Escape(title)}</b>";
         var limit = MessageLimit - title.Length - 2;
         var byteLimit = HtmlByteLimit - Encoding.UTF8.GetByteCount(heading) - 2;
@@ -162,7 +164,7 @@ internal static partial class TelegramCards
         if (code.Sources.Length > 0)
         {
             var names = code.Sources.Select(id => pair.Pages.FirstOrDefault(page => page.SourceId == id)?.SourceName ?? id);
-            result.Add([new($"Источники — {string.Join(", ", names)}")]);
+            result.Add([new($"Источники: {string.Join(", ", names)}")]);
         }
         if (code.SourceDateAdded is { } dateAdded &&
             DateOnly.TryParseExact($"2000-{dateAdded}", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))

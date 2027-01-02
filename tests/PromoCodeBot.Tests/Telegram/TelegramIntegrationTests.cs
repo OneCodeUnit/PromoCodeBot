@@ -250,7 +250,7 @@ public sealed class TelegramIntegrationTests : TelegramTestContext
                 Assert.Contains("https://hsr.hoyoverse.com/gift?code=StarRailNew2026", Text(starRailNotice));
                 var notice = MessageFor(PetitPlanet, skip: 5);
                 Assert.Equal(Owner, ChatId(notice));
-                Assert.Contains("Petit Planet — новые коды", WebUtility.HtmlDecode(Text(notice)));
+                Assert.StartsWith("<b>Промокоды для Petit Planet</b>", WebUtility.HtmlDecode(Text(notice)));
                 Assert.Contains("💎 Кварц ×3", WebUtility.HtmlDecode(Text(notice)));
                 Assert.Contains($"https://planet.hoyoverse.com/ru-ru/redeem?code={newCode}", Text(notice));
                 Assert.Contains(DatedLine("9 декабря"), Text(notice));
